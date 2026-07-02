@@ -50,6 +50,8 @@ from views.admin.aba_admin_sapiens_tarefas_em_aberto_setor import (
 from views.admin.aba_admin_sapiens_creditos_suspensos_parcelamento import (
     aba_admin_sapiens_creditos_suspensos_parcelamento
 )
+from views.admin.aba_admin_sapiens_download_processo import (
+    aba_admin_sapiens_download_processo)
 from views.aba_sior_distribuicao_processos import aba_sior_distribuicao_processos
 from views.admin.aba_admin_sior_recuperacao_pfe import (
     aba_admin_sior_recuperacao_pfe)
@@ -488,6 +490,16 @@ def main(page: ft.Page):
                         desbloquear
                     )
 
+                case "ADMIN_Sapiens_Download_Processo_NUP":
+                    conteudo_abas.content = aba_admin_sapiens_download_processo(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
                 case "SIOR_Distribuicao_Processos":
                     conteudo_abas.content = aba_sior_distribuicao_processos(
                         ft,
@@ -890,6 +902,14 @@ def main(page: ft.Page):
                                 largura=360,
                                 permitido=True
                             ),
+
+                            item_menu(
+                                "Download Processo por NUP",
+                                ft.Icons.DOWNLOAD,
+                                "ADMIN_Sapiens_Download_Processo_NUP",
+                                largura=330,
+                                permitido=True
+                            ),
                         ])
                     ),
                 ])
@@ -1009,6 +1029,12 @@ def main(page: ft.Page):
                     "ADMIN_Sapiens_Tarefas",
                     largura=280,
                     permitido=not IS_TECNICO
+                ),
+                item_menu(
+                    "Download Processo por NUP",
+                    ft.Icons.DOWNLOAD,
+                    "ADMIN_Sapiens_Download_Processo_NUP",
+                    largura=330,
                 ),
 
                 # Caso queira reativar futuramente:

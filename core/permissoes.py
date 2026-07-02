@@ -40,6 +40,7 @@ class Recurso(str, Enum):
 
     ADMIN_Sapiens_Tarefas_Em_Aberto_Setor = "ADMIN_Sapiens_Tarefas_Em_Aberto_Setor"
     ADMIN_Sapiens_Creditos_Suspensos_Parcelamento = "ADMIN_Sapiens_Creditos_Suspensos_Parcelamento"
+    ADMIN_Sapiens_Download_Processo_NUP = "ADMIN_Sapiens_Download_Processo_NUP"
 
     ADMIN_USUARIOS = "ADMIN_Usuarios"
     ADMIN_CONFIGURACOES = "ADMIN_Configuracoes"
@@ -68,6 +69,7 @@ PERMISSOES_TECNICO = {
 
     Recurso.SAPIENS_CONSULTA,
     Recurso.CADIN_CONSULTA,
+    Recurso.ADMIN_Sapiens_Download_Processo_NUP
 }
 
 
@@ -105,6 +107,7 @@ PERMISSOES_SUPERVISAO = {
     Recurso.ADMIN_Sapiens_Creditos_Suspensos_Parcelamento,
     Recurso.ADMIN_SIOR_Encaminhamento_Devedores,
     Recurso.ADMIN_SIOR_Varredura_Recuperacao_PFE,
+    Recurso.ADMIN_Sapiens_Download_Processo_NUP
 }
 
 

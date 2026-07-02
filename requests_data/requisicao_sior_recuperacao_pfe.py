@@ -20,7 +20,7 @@ BASE_SIOR = f"{BASE_HOST}/sior"
 URL_TELA_RECUPERACAO_PFE = f"{BASE_SIOR}/Cobranca/RecuperacaoPFE/"
 URL_LIST_RECUPERACAO_PFE = f"{BASE_SIOR}/Cobranca/RecuperacaoPFE/List"
 
-VALORES_PISO = [500, 550, 600, 650, 700, 750, 800, 850, 900, 950]
+VALORES_PISO = [200, 250, 300, 350, 400, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950]
 PISO_PADRAO = 650
 
 LogFn = Optional[Callable[[str], None]]
