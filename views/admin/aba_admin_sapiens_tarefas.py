@@ -550,7 +550,7 @@ def aba_admin_sapiens_tarefas(
             ft.Row(
                 [
                     ft.Text(
-                        "Admin > Super Sapiens > Relatórios de Tarefas",
+                        "> Sapiens > Relatórios de Tarefas",
                         size=10,
                         weight="bold"
                     )

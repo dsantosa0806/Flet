@@ -224,7 +224,7 @@ def get_acompanhamento_sior(equipe_id, s):
             "calledFromApi": "true"
         }
         try:
-            response = s.get(url, params=params, timeout=60)
+            response = s.get(url, params=params, timeout=120)
             response.raise_for_status()
             json_data = response.json()
             dados = json_data.get("Data", [])
@@ -1007,7 +1007,7 @@ def get_dados_devedor_cobranca(
                 url,
                 params=params,
                 headers=headers,
-                timeout=60
+                timeout=120
             )
 
             response.raise_for_status()
