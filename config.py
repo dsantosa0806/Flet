@@ -2,6 +2,12 @@ import os
 
 import os
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
 # ==========================================================
 # PERFIL / CANAL DA APLICAÇÃO
 # ==========================================================
@@ -189,11 +195,22 @@ LICENCA_TOLERANCIA_OFFLINE_DIAS = 3
 
 
 # ==========================================================
-# REGISTRO OPCIONAL DE MÁQUINA - GOOGLE APPS SCRIPT
+# ASSISTENTE IA - GEMINI API
 # ==========================================================
-# Recomendado:
-# - URL e SECRET via variável de ambiente.
-# - Evita deixar segredo fixo no código.
-#
-# Se quiser deixar desativado, mantenha os valores vazios.
 
+RPA_IA_ATIVA = os.getenv(
+    "RPA_IA_ATIVA",
+    "true"
+).strip().lower() in ("1", "true", "sim", "s", "yes", "y")
+
+GEMINI_MODEL = os.getenv(
+    "GEMINI_MODEL",
+    "gemini-2.5-flash"
+).strip()
+
+try:
+    GEMINI_MAX_OUTPUT_TOKENS = int(
+        os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "4096")
+    )
+except Exception:
+    GEMINI_MAX_OUTPUT_TOKENS = 4096

@@ -4,7 +4,10 @@ import json
 import base64
 import time
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
+
+import threading
+import requests
 
 # Selenium
 from selenium import webdriver
@@ -13,19 +16,22 @@ from selenium.webdriver.support.wait import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
 # ========================== CONFIG ==========================
-COOKIES_DIR: str  = os.getenv("SS_COOKIES_DIR", r"C:\Cookies-Selenium-SuperSapiens")
+COOKIES_DIR: str = os.getenv("SS_COOKIES_DIR", r"C:\Cookies-Selenium-SuperSapiens")
 COOKIES_FILE: str = os.getenv("SS_COOKIES_FILE", "cookies.json")
-TOKEN_FILE: str   = os.getenv("SS_TOKEN_FILE", "token.json")
+TOKEN_FILE: str = os.getenv("SS_TOKEN_FILE", "token.json")
+BACKEND_AUTH_REFRESH = "https://supersapiensbackend.agu.gov.br/auth/refresh_token"
+BACKEND_PROFILE = "https://supersapiensbackend.agu.gov.br/profile"
+MERCURE_URL = "https://supersapiensmercure.agu.gov.br/.well-known/mercure"
 
 # Headless padrão (usado apenas quando já existe sessão/token; para login mostramos o automation)
 HEADLESS_DEFAULT: bool = os.getenv("SS_HEADLESS", "0") in {"1", "true", "True"}
 
 # Janela de segurança do token
-SKEW_SECONDS: int    = int(os.getenv("SS_TOKEN_SKEW", "200"))
+SKEW_SECONDS: int = int(os.getenv("SS_TOKEN_SKEW", "200"))
 MIN_TTL_SECONDS: int = int(os.getenv("SS_MIN_TTL_SECONDS", "0"))
 
 # URLs principais
-SUPERSAPIENS_URL_HOME: str   = "https://supersapiens.agu.gov.br/"
+SUPERSAPIENS_URL_HOME: str = "https://supersapiens.agu.gov.br/"
 SUPERSAPIENS_URL_DIVIDA: str = "https://supersapiens.agu.gov.br/apps/divida"
 
 
@@ -85,9 +91,10 @@ def _token_path() -> str:
 
 
 def salvar_token_em_arquivo(token: str) -> None:
-    """Salva o token e metadados em token.json."""
+    """Salva o token e os metadados de forma atômica em token.json."""
     if not _parece_jwt(token):
         return
+
     exp, iat = _jwt_exp_and_iat(token)
     data = {
         "token": token,
@@ -96,12 +103,26 @@ def salvar_token_em_arquivo(token: str) -> None:
         "payload": _jwt_payload(token) or {},
         "salvo_em": datetime.now(tz=timezone.utc).isoformat(),
     }
-    with open(_token_path(), "w", encoding="utf-8") as f:
+
+    caminho = _token_path()
+    temporario = caminho + ".tmp"
+    with open(temporario, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except Exception:
+            pass
+    os.replace(temporario, caminho)
 
 
-def carregar_token_de_arquivo() -> Optional[str]:
-    """Carrega o token de token.json (retorna None se ausente/expirado)."""
+def carregar_token_bruto_de_arquivo() -> Optional[str]:
+    """
+    Carrega o JWT persistido sem rejeitá-lo pela janela de segurança.
+
+    Essa leitura é usada somente pelo endpoint de refresh, pois um token que
+    esteja próximo da expiração ainda pode ser aceito por /auth/refresh_token.
+    """
     path = _token_path()
     if not os.path.exists(path):
         return None
@@ -109,9 +130,16 @@ def carregar_token_de_arquivo() -> Optional[str]:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         token = data.get("token")
-        return token if token and token_valido(token) else None
+        return token if token and _parece_jwt(token) else None
     except Exception:
         return None
+
+
+def carregar_token_de_arquivo() -> Optional[str]:
+    """Carrega o token de token.json, retornando apenas JWT ainda válido."""
+    token = carregar_token_bruto_de_arquivo()
+    return token if token and token_valido(token) else None
+
 
 
 # ======================== COOKIES (SELENIUM) =======================
@@ -360,7 +388,7 @@ def _force_login_and_extract(navegador) -> Optional[str]:
 
 
 # ======================= OBTENÇÃO DO TOKEN =======================
-def obter_token() -> str:
+def obter_token(forcar_novo: bool = False) -> str:
     """
     Estratégia:
       1) Usa token de arquivo, se ainda válido;
@@ -368,7 +396,7 @@ def obter_token() -> str:
       3) Se necessário, força login por QR, salva token e retorna.
     """
     # 1) Arquivo
-    token = carregar_token_de_arquivo()
+    token = None if forcar_novo else carregar_token_de_arquivo()
     if token and token_valido(token):
         return token
 
@@ -416,6 +444,258 @@ def obter_token() -> str:
             navegador.quit()
         except Exception:
             pass
+
+
+# ======================= REFRESH / KEEP-ALIVE =======================
+LogFn = Optional[Callable[[str], None]]
+_REFRESH_LOCK = threading.Lock()
+
+
+def _log_token(log: LogFn, mensagem: str) -> None:
+    """Envia a mensagem para a interface ou para o console."""
+    if log:
+        try:
+            log(mensagem)
+            return
+        except Exception:
+            pass
+    print(mensagem)
+
+
+def renovar_token_agora(
+    token_atual: Optional[str] = None,
+    log: LogFn = None,
+    fallback_login: bool = False,
+) -> Optional[str]:
+    """
+    Renova o JWT exclusivamente pelo endpoint /auth/refresh_token.
+
+    IMPORTANTE:
+    - esta função nunca abre Selenium;
+    - nunca chama obter_token();
+    - o parâmetro fallback_login é mantido apenas por compatibilidade com
+      chamadas antigas, mas é deliberadamente ignorado;
+    - o novo token é salvo em token.json e será usado nas requests seguintes.
+    """
+    del fallback_login  # compatibilidade sem permitir abertura do navegador
+
+    # Para refresh, usamos também o token bruto, ainda que esteja dentro da
+    # janela de segurança de expiração configurada em SKEW_SECONDS.
+    token_base = carregar_token_bruto_de_arquivo() or token_atual
+    if not token_base or not _parece_jwt(token_base):
+        _log_token(log, "⚠️ Não há token persistido disponível para renovação automática.")
+        return None
+
+    with _REFRESH_LOCK:
+        # Outra thread pode ter renovado enquanto esta aguardava o lock.
+        token_mais_recente = carregar_token_bruto_de_arquivo()
+        if (
+            token_mais_recente
+            and token_mais_recente != token_base
+            and token_valido(token_mais_recente, skew_seconds=0)
+        ):
+            return token_mais_recente
+
+        headers = {
+            "Accept": "application/json, text/plain, */*",
+            "Authorization": f"Bearer {token_base}",
+            "Origin": "https://supersapiens.agu.gov.br",
+            "Referer": "https://supersapiens.agu.gov.br/",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/150.0.0.0 Safari/537.36"
+            ),
+        }
+
+        try:
+            resposta = requests.get(
+                BACKEND_AUTH_REFRESH,
+                headers=headers,
+                timeout=60,
+            )
+        except Exception as ex:
+            _log_token(log, f"⚠️ Falha de conexão ao renovar o token: {ex}")
+            return None
+
+        if resposta.status_code != 200:
+            _log_token(
+                log,
+                f"⚠️ O refresh automático retornou HTTP {resposta.status_code}. "
+                "A varredura continuará tentando o refresh sem abrir o navegador.",
+            )
+            return None
+
+        try:
+            dados = resposta.json() if resposta.content else {}
+        except Exception:
+            dados = {}
+
+        if isinstance(dados, str):
+            novo_token = dados
+        elif isinstance(dados, dict):
+            novo_token = (
+                dados.get("token")
+                or dados.get("access_token")
+                or dados.get("jwt")
+            )
+        else:
+            novo_token = None
+
+        if not novo_token or not _parece_jwt(novo_token):
+            _log_token(log, "⚠️ O endpoint de refresh não retornou um JWT válido.")
+            return None
+
+        salvar_token_em_arquivo(novo_token)
+        _log_token(
+            log,
+            "🔁 Token do Super Sapiens renovado e salvo às "
+            f"{datetime.now().strftime('%H:%M:%S')}.",
+        )
+        return novo_token
+
+
+def obter_token_para_request(
+    token_atual: Optional[str] = None,
+    forcar_refresh: bool = False,
+    fallback_login: bool = False,
+    log: LogFn = None,
+) -> Optional[str]:
+    """Retorna o token mais recente sem abrir navegador durante requests longas."""
+    del fallback_login  # compatibilidade; refresh nunca deve abrir login
+
+    token_arquivo = carregar_token_de_arquivo()
+    if not forcar_refresh:
+        if token_arquivo:
+            return token_arquivo
+        if token_atual and token_valido(token_atual):
+            return token_atual
+
+    return renovar_token_agora(
+        token_atual=carregar_token_bruto_de_arquivo() or token_atual,
+        log=log,
+        fallback_login=False,
+    )
+
+
+def _obter_jwt_interno(token_principal: str, log: LogFn = None) -> Optional[str]:
+    """Obtém o JWT usado pelo Mercure, quando disponibilizado pelo perfil."""
+    try:
+        resposta = requests.get(
+            BACKEND_PROFILE,
+            headers={
+                "Accept": "application/json, text/plain, */*",
+                "Authorization": f"Bearer {token_principal}",
+                "Origin": "https://supersapiens.agu.gov.br",
+                "Referer": "https://supersapiens.agu.gov.br/",
+            },
+            timeout=30,
+        )
+        if resposta.status_code == 200:
+            perfil = resposta.json()
+            nome = perfil.get("nome", "N/D")
+            _log_token(log, f"👤 Perfil validado para refresh: {nome}.")
+            return perfil.get("jwt")
+    except Exception:
+        pass
+    return None
+
+
+def refresh_token_periodicamente(
+    intervalo_refresh_min: int = 45,
+    intervalo_ping_min: int = 5,
+    log: LogFn = None,
+):
+    """
+    Mantém a sessão ativa sem Selenium.
+
+    Renova o token principal em /auth/refresh_token, salva o novo JWT em
+    token.json, atualiza o JWT interno por /profile e executa o keep-alive do
+    Mercure. A primeira renovação ocorre imediatamente.
+    """
+    stop_event = threading.Event()
+
+    def _job():
+        jwt_interno = None
+        ultimo_refresh = 0.0
+
+        while not stop_event.is_set():
+            agora = time.time()
+            try:
+                if agora - ultimo_refresh >= max(1, intervalo_refresh_min) * 60:
+                    token_base = carregar_token_bruto_de_arquivo()
+                    novo_token = renovar_token_agora(
+                        token_atual=token_base,
+                        log=log,
+                        fallback_login=False,
+                    )
+                    if novo_token:
+                        ultimo_refresh = time.time()
+                        jwt_interno = _obter_jwt_interno(novo_token, log=log)
+                    else:
+                        _log_token(
+                            log,
+                            "⚠️ O refresh periódico não obteve um novo token. "
+                            "A próxima tentativa ocorrerá automaticamente, sem abrir login.",
+                        )
+
+                if jwt_interno:
+                    token_principal = carregar_token_bruto_de_arquivo()
+                    payload = _jwt_payload(token_principal or "") or {}
+                    username = str(payload.get("username") or "").strip()
+                    topicos = (
+                        [username, f"{username}/chat", f"/assinador/{username}"]
+                        if username
+                        else []
+                    )
+                    if topicos:
+                        try:
+                            requests.get(
+                                MERCURE_URL,
+                                headers={
+                                    "Accept": "text/event-stream",
+                                    "Authorization": f"Bearer {jwt_interno}",
+                                    "Origin": "https://supersapiens.agu.gov.br",
+                                    "Referer": "https://supersapiens.agu.gov.br/",
+                                },
+                                params={"topic": topicos},
+                                timeout=3,
+                            )
+                        except requests.exceptions.ReadTimeout:
+                            pass
+                        except Exception:
+                            pass
+
+            except Exception as ex:
+                _log_token(log, f"⚠️ Erro no ciclo de refresh do token: {ex}")
+
+            stop_event.wait(max(1, intervalo_ping_min) * 60)
+
+    thread = threading.Thread(
+        target=_job,
+        daemon=True,
+        name="SuperSapiensTokenRefresh",
+    )
+    thread.start()
+    _log_token(
+        log,
+        "🕒 Refresh automático iniciado sem Selenium "
+        f"(token a cada {intervalo_refresh_min} min).",
+    )
+    return {"thread": thread, "stop_event": stop_event}
+
+
+def parar_refresh_token_periodico(controle) -> None:
+    """Encerra a thread criada por refresh_token_periodicamente."""
+    if not controle:
+        return
+    stop_event = controle.get("stop_event") if isinstance(controle, dict) else controle
+    if hasattr(stop_event, "set"):
+        stop_event.set()
+    if isinstance(controle, dict):
+        thread = controle.get("thread")
+        if thread and hasattr(thread, "join") and thread.is_alive():
+            thread.join(timeout=2)
 
 
 # ===================[ FIM – LOGIN / TOKEN ]===================

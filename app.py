@@ -56,6 +56,7 @@ from views.aba_sior_distribuicao_processos import aba_sior_distribuicao_processo
 from views.admin.aba_admin_sior_recuperacao_pfe import (
     aba_admin_sior_recuperacao_pfe)
 from views.tela_renovacao_app import exigir_renovacao_antes_de_abrir
+from views.components.assistente_ia_dialog import abrir_assistente_ia_dialog
 
 
 def construir_cabecalho(toggle_switch):
@@ -69,6 +70,23 @@ def main(page: ft.Page):
 
     def montar_aplicacao():
         perfil_atual = obter_perfil_aplicacao()
+        aba_atual = {
+            "destino": "Inicio"
+        }
+
+        def abrir_assistente_ia(e=None):
+            contexto_base = (
+                f"Aplicação: {APP_TITLE}\n"
+                f"Perfil: {ROTULO_PERFIL}\n"
+                f"Destino/Aba atual: {aba_atual.get('destino', 'Inicio')}\n"
+                f"Versão/Canal: {APP_PROFILE}\n"
+            )
+
+            abrir_assistente_ia_dialog(
+                ft=ft,
+                page=page,
+                contexto_base=contexto_base
+            )
 
         def acesso_negado():
             return ft.Column(
@@ -233,10 +251,18 @@ def main(page: ft.Page):
             border_radius=20
         )
 
+        btn_assistente_ia = ft.IconButton(
+            icon=ft.Icons.AUTO_AWESOME,
+            tooltip="Assistente IA",
+            icon_color=ft.Colors.BLUE_700,
+            # on_click=abrir_assistente_ia
+        )
+
         cabecalho = ft.Row([
             ft.Text(APP_TITLE, size=HEADING_FONT_SIZE, weight="bold"),
             txt_perfil,
             ft.Container(expand=True),
+            btn_assistente_ia,
             txt_expiracao_login,
             toggle_switch
         ])
@@ -638,6 +664,7 @@ def main(page: ft.Page):
                     )
                     page.snack_bar.open = True
 
+            aba_atual["destino"] = opcao
             txt_expiracao_login.value = obter_texto_expiracoes_login()
             page.update()
 
