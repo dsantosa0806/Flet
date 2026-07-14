@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import traceback
+from collections import deque
 from datetime import datetime
 
 import pandas as pd
@@ -503,32 +504,178 @@ def aba_admin_sior_encaminhar_devedores(
         icon=ft.Icons.CLEANING_SERVICES,
     )
 
-    progress = ft.ProgressBar(
-        width=500,
-        visible=False,
+    txt_encaminhamento_percentual = ft.Text(
+        "0,0%",
+        size=20,
+        weight="bold",
+        color=ft.Colors.BLUE_700,
     )
 
-    status = ft.Text(
-        "",
+    barra_encaminhamento = ft.ProgressBar(
+        value=0,
+        expand=True,
+    )
+
+    txt_encaminhamento_status = ft.Text(
+        "Aguardando o início do encaminhamento.",
         size=DEFAULT_FONT_SIZE,
-        color="blue",
-        visible=False,
+        color=ft.Colors.BLUE_700,
+        weight="bold",
         selectable=True,
     )
 
+    txt_encaminhamento_processados = ft.Text(
+        "0 / 0",
+        size=DEFAULT_FONT_SIZE + 1,
+        weight="bold",
+    )
+    txt_encaminhamento_restantes = ft.Text(
+        "0",
+        size=DEFAULT_FONT_SIZE + 1,
+        weight="bold",
+    )
+    txt_encaminhamento_velocidade = ft.Text(
+        "Calculando...",
+        size=DEFAULT_FONT_SIZE + 1,
+        weight="bold",
+    )
+    txt_encaminhamento_previsao = ft.Text(
+        "Calculando...",
+        size=DEFAULT_FONT_SIZE + 1,
+        weight="bold",
+    )
+    txt_encaminhamento_tempo = ft.Text(
+        "00:00:00",
+        size=DEFAULT_FONT_SIZE + 1,
+        weight="bold",
+    )
+    txt_encaminhamento_eta = ft.Text(
+        "Calculando...",
+        size=DEFAULT_FONT_SIZE + 1,
+        weight="bold",
+    )
+    txt_encaminhamento_resultado = ft.Text(
+        "Sucessos: 0 • Erros: 0 • Autos encaminhados: 0",
+        size=DEFAULT_FONT_SIZE,
+        color=ft.Colors.GREY_700,
+        selectable=True,
+    )
+
+    def criar_card_indicador(titulo: str, valor, icone):
+        return ft.Container(
+            content=ft.Row(
+                controls=[
+                    ft.Icon(icone, size=22, color=ft.Colors.BLUE_700),
+                    ft.Column(
+                        controls=[
+                            ft.Text(
+                                titulo,
+                                size=max(10, DEFAULT_FONT_SIZE - 1),
+                                color=ft.Colors.GREY_600,
+                            ),
+                            valor,
+                        ],
+                        spacing=1,
+                    ),
+                ],
+                spacing=8,
+            ),
+            width=220,
+            padding=10,
+            border_radius=8,
+            border=ft.border.all(1, ft.Colors.GREY_400),
+            bgcolor=ft.Colors.with_opacity(0.03, ft.Colors.ON_SURFACE),
+        )
+
+    painel_progresso_encaminhamento = ft.Container(
+        visible=False,
+        content=ft.Column(
+            controls=[
+                ft.Row(
+                    controls=[
+                        ft.Row(
+                            controls=[
+                                ft.Icon(
+                                    ft.Icons.SEND,
+                                    color=ft.Colors.BLUE_700,
+                                ),
+                                ft.Text(
+                                    "Acompanhamento do Encaminhamento SIOR",
+                                    size=DEFAULT_FONT_SIZE + 2,
+                                    weight="bold",
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        txt_encaminhamento_percentual,
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                txt_encaminhamento_status,
+                ft.Row(controls=[barra_encaminhamento]),
+                txt_encaminhamento_resultado,
+                ft.Row(
+                    controls=[
+                        criar_card_indicador(
+                            "Processados",
+                            txt_encaminhamento_processados,
+                            ft.Icons.CHECKLIST,
+                        ),
+                        criar_card_indicador(
+                            "Restantes",
+                            txt_encaminhamento_restantes,
+                            ft.Icons.PENDING_ACTIONS,
+                        ),
+                        criar_card_indicador(
+                            "Velocidade média",
+                            txt_encaminhamento_velocidade,
+                            ft.Icons.SPEED,
+                        ),
+                    ],
+                    wrap=True,
+                    spacing=8,
+                    run_spacing=8,
+                ),
+                ft.Row(
+                    controls=[
+                        criar_card_indicador(
+                            "Previsão de término",
+                            txt_encaminhamento_previsao,
+                            ft.Icons.EVENT_AVAILABLE,
+                        ),
+                        criar_card_indicador(
+                            "Tempo restante",
+                            txt_encaminhamento_eta,
+                            ft.Icons.HOURGLASS_BOTTOM,
+                        ),
+                        criar_card_indicador(
+                            "Tempo decorrido",
+                            txt_encaminhamento_tempo,
+                            ft.Icons.TIMER_OUTLINED,
+                        ),
+                    ],
+                    wrap=True,
+                    spacing=8,
+                    run_spacing=8,
+                ),
+            ],
+            spacing=10,
+        ),
+        padding=14,
+        border_radius=10,
+        border=ft.border.all(1, ft.Colors.BLUE_300),
+        bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.BLUE),
+    )
+
     log_execucao = ft.TextField(
-        label="📝 Logs do Encaminhamento",
+        label="📝 Últimos eventos relevantes",
+        hint_text="Somente início, alertas, erros e conclusão serão exibidos aqui.",
         multiline=True,
         read_only=True,
-        expand=True,
-        min_lines=16,
-        max_lines=16,
-        label_style=ft.TextStyle(
-            size=DEFAULT_FONT_SIZE
-        ),
-        text_style=ft.TextStyle(
-            size=DEFAULT_FONT_SIZE
-        ),
+        min_lines=5,
+        max_lines=5,
+        label_style=ft.TextStyle(size=DEFAULT_FONT_SIZE),
+        text_style=ft.TextStyle(size=DEFAULT_FONT_SIZE),
     )
 
     resumo_planilha = ft.Text(
@@ -577,16 +724,174 @@ def aba_admin_sior_encaminhar_devedores(
     file_picker = ft.FilePicker()
     page.overlay.append(file_picker)
 
+    eventos_relevantes = deque(maxlen=8)
+    lock_eventos = threading.RLock()
+    lock_progresso = threading.RLock()
+    estado_progresso = {}
+
     # ======================================================
     # HELPERS UI
     # ======================================================
-    def adicionar_log(mensagem: str):
+    def fmt_numero(valor: int) -> str:
         try:
-            horario = datetime.now().strftime("%H:%M:%S")
-            log_execucao.value += f"[{horario}] {mensagem}\n"
-            status.value = mensagem
-            status.visible = True
-            page.update()
+            return f"{int(valor):,}".replace(",", ".")
+        except (TypeError, ValueError):
+            return "0"
+
+    def fmt_duracao(segundos) -> str:
+        if segundos is None:
+            return "Calculando..."
+
+        try:
+            total_segundos = max(0, int(float(segundos)))
+        except (TypeError, ValueError):
+            return "Calculando..."
+
+        horas, resto = divmod(total_segundos, 3600)
+        minutos, segundos_restantes = divmod(resto, 60)
+        return f"{horas:02d}:{minutos:02d}:{segundos_restantes:02d}"
+
+    def _mensagem_relevante(mensagem: str) -> bool:
+        texto = str(mensagem or "").strip()
+        texto_normalizado = texto.casefold()
+
+        if texto.startswith(("❌", "⚠", "🚧", "🎉")):
+            return True
+
+        termos = (
+            "iniciando sessão sior",
+            "acessando tela de encaminhamento",
+            "sessão requests validada",
+            "iniciando encaminhamento",
+            "execução finalizada",
+            "erro durante execução",
+            "sessão expirada",
+            "não foi possível",
+            "falha",
+            "divergência de quantidade",
+            "nenhum auto válido",
+        )
+        return any(termo in texto_normalizado for termo in termos)
+
+    def adicionar_log(mensagem: str):
+        """
+        Mantém na tela somente os últimos eventos relevantes.
+
+        O callback continua recebendo todas as mensagens do fluxo, porém não
+        chama page.update() para cada uma. A atualização visual é consolidada
+        pelo painel de progresso, uma vez por item processado.
+        """
+        try:
+            mensagem = str(mensagem or "").strip()
+            if not mensagem or not _mensagem_relevante(mensagem):
+                return
+
+            with lock_eventos:
+                horario = datetime.now().strftime("%H:%M:%S")
+                eventos_relevantes.append(f"[{horario}] {mensagem}")
+                log_execucao.value = "\n".join(eventos_relevantes)
+        except Exception:
+            pass
+
+    def resetar_progresso_encaminhamento(ocultar: bool = True):
+        with lock_progresso:
+            estado_progresso.clear()
+            painel_progresso_encaminhamento.visible = not ocultar
+            barra_encaminhamento.value = 0
+            txt_encaminhamento_percentual.value = "0,0%"
+            txt_encaminhamento_percentual.color = ft.Colors.BLUE_700
+            txt_encaminhamento_status.value = "Aguardando o início do encaminhamento."
+            txt_encaminhamento_status.color = ft.Colors.BLUE_700
+            txt_encaminhamento_processados.value = "0 / 0"
+            txt_encaminhamento_restantes.value = "0"
+            txt_encaminhamento_velocidade.value = "Calculando..."
+            txt_encaminhamento_previsao.value = "Calculando..."
+            txt_encaminhamento_eta.value = "Calculando..."
+            txt_encaminhamento_tempo.value = "00:00:00"
+            txt_encaminhamento_resultado.value = (
+                "Sucessos: 0 • Erros: 0 • Autos encaminhados: 0"
+            )
+
+    def atualizar_progresso_encaminhamento(dados: dict):
+        try:
+            with lock_progresso:
+                estado_progresso.update(dados or {})
+                estado_atual = estado_progresso
+
+                total = int(estado_atual.get("total") or 0)
+                processados = int(estado_atual.get("processados") or 0)
+                restantes_valor = estado_atual.get("restantes")
+                restantes = int(
+                    restantes_valor
+                    if restantes_valor is not None
+                    else max(0, total - processados)
+                )
+                percentual = float(estado_atual.get("percentual") or 0.0)
+                percentual = max(0.0, min(100.0, percentual))
+                fase = str(estado_atual.get("fase") or "processando")
+                mensagem = str(
+                    estado_atual.get("mensagem")
+                    or "Encaminhamento em execução."
+                )
+
+                painel_progresso_encaminhamento.visible = True
+                barra_encaminhamento.value = percentual / 100.0
+                txt_encaminhamento_percentual.value = (
+                    f"{percentual:.1f}%".replace(".", ",")
+                )
+                txt_encaminhamento_processados.value = (
+                    f"{fmt_numero(processados)} / {fmt_numero(total)}"
+                )
+                txt_encaminhamento_restantes.value = fmt_numero(restantes)
+
+                velocidade = estado_atual.get("velocidade_itens_min")
+                if velocidade is None:
+                    txt_encaminhamento_velocidade.value = "Calculando..."
+                else:
+                    txt_encaminhamento_velocidade.value = (
+                        f"{float(velocidade):.1f} itens/min".replace(".", ",")
+                    )
+
+                txt_encaminhamento_previsao.value = (
+                    estado_atual.get("previsao_termino") or "Calculando..."
+                )
+                txt_encaminhamento_eta.value = fmt_duracao(
+                    estado_atual.get("eta_segundos")
+                )
+                txt_encaminhamento_tempo.value = fmt_duracao(
+                    estado_atual.get("tempo_decorrido_segundos")
+                )
+
+                sucessos = int(estado_atual.get("sucessos") or 0)
+                erros = int(estado_atual.get("erros") or 0)
+                autos_encaminhados = int(
+                    estado_atual.get("autos_encaminhados") or 0
+                )
+                txt_encaminhamento_resultado.value = (
+                    f"Sucessos: {fmt_numero(sucessos)} • "
+                    f"Erros: {fmt_numero(erros)} • "
+                    f"Autos encaminhados: {fmt_numero(autos_encaminhados)}"
+                )
+
+                if fase == "concluido":
+                    txt_encaminhamento_status.value = "✅ " + mensagem
+                    txt_encaminhamento_status.color = ft.Colors.GREEN_700
+                    txt_encaminhamento_percentual.color = ft.Colors.GREEN_700
+                    barra_encaminhamento.value = 1
+                elif fase == "erro":
+                    txt_encaminhamento_status.value = "❌ " + mensagem
+                    txt_encaminhamento_status.color = ft.Colors.RED_700
+                    txt_encaminhamento_percentual.color = ft.Colors.RED_700
+                elif fase in ("preparando", "iniciando"):
+                    txt_encaminhamento_status.value = "🔐 " + mensagem
+                    txt_encaminhamento_status.color = ft.Colors.BLUE_700
+                    txt_encaminhamento_percentual.color = ft.Colors.BLUE_700
+                else:
+                    txt_encaminhamento_status.value = "📤 " + mensagem
+                    txt_encaminhamento_status.color = ft.Colors.BLUE_700
+                    txt_encaminhamento_percentual.color = ft.Colors.BLUE_700
+
+                page.update()
         except Exception:
             pass
 
@@ -660,11 +965,13 @@ def aba_admin_sior_encaminhar_devedores(
         page.update()
 
     def limpar_logs(e=None):
-        log_execucao.value = ""
+        with lock_eventos:
+            eventos_relevantes.clear()
+            log_execucao.value = ""
+
+        resetar_progresso_encaminhamento(ocultar=True)
         arquivos_gerados.controls.clear()
         arquivos_gerados.visible = False
-        status.value = ""
-        status.visible = False
         btn_exportar_logs.visible = False
 
         estado["df_logs"] = pd.DataFrame(columns=COLUNAS_LOG)
@@ -920,10 +1227,7 @@ def aba_admin_sior_encaminhar_devedores(
             btn_exportar_logs.visible = True
 
         except Exception as ex:
-            try:
-                log_execucao.value += f"Falha ao exportar XLSX de erro: {ex}\n"
-            except Exception:
-                pass
+            adicionar_log(f"❌ Falha ao exportar XLSX de erro: {ex}")
 
     def executar_encaminhamento_confirmado(df_molde: pd.DataFrame):
         btn_executar.disabled = True
@@ -932,17 +1236,12 @@ def aba_admin_sior_encaminhar_devedores(
         btn_selecionar.disabled = True
         btn_baixar_molde.disabled = True
 
-        progress.visible = True
-        progress.value = None
-
-        status.visible = True
-        status.value = "Preparando execução..."
-
-        log_execucao.value = ""
+        with lock_eventos:
+            eventos_relevantes.clear()
+            log_execucao.value = ""
 
         arquivos_gerados.controls.clear()
         arquivos_gerados.visible = False
-
         btn_exportar_logs.visible = False
 
         estado["df_logs"] = pd.DataFrame(columns=COLUNAS_LOG)
@@ -950,7 +1249,25 @@ def aba_admin_sior_encaminhar_devedores(
         estado["caminho_saida"] = None
         estado["pasta_saida"] = None
 
-        page.update()
+        total_combinacoes = int(len(df_molde))
+        resetar_progresso_encaminhamento(ocultar=False)
+        atualizar_progresso_encaminhamento(
+            {
+                "fase": "preparando",
+                "mensagem": "Preparando a sessão e os dados para o encaminhamento.",
+                "processados": 0,
+                "total": total_combinacoes,
+                "restantes": total_combinacoes,
+                "percentual": 0.0,
+                "tempo_decorrido_segundos": 0.0,
+                "velocidade_itens_min": None,
+                "eta_segundos": None,
+                "previsao_termino": None,
+                "sucessos": 0,
+                "erros": 0,
+                "autos_encaminhados": 0,
+            }
+        )
 
         def task():
             navegador = None
@@ -968,6 +1285,12 @@ def aba_admin_sior_encaminhar_devedores(
                 estado["pasta_saida"] = pasta_saida
 
                 adicionar_log("🔐 Iniciando sessão SIOR...")
+                atualizar_progresso_encaminhamento(
+                    {
+                        "fase": "preparando",
+                        "mensagem": "Iniciando e validando a sessão do SIOR.",
+                    }
+                )
 
                 navegador, session = iniciar_sessao_sior(
                     log=adicionar_log
@@ -979,6 +1302,12 @@ def aba_admin_sior_encaminhar_devedores(
                     )
 
                 adicionar_log("🌐 Acessando tela de Encaminhamento SIOR...")
+                atualizar_progresso_encaminhamento(
+                    {
+                        "fase": "preparando",
+                        "mensagem": "Acessando a tela de Encaminhamento de Devedores.",
+                    }
+                )
 
                 sucesso_tela = safe_get(
                     navegador=navegador,
@@ -1002,10 +1331,6 @@ def aba_admin_sior_encaminhar_devedores(
 
                 preparar_headers_encaminhar_devedores(session)
 
-                adicionar_log(
-                    f"🍪 Cookies sincronizados navegador → requests: {total_cookies}."
-                )
-
                 inicializar_tela_encaminhar_devedores(
                     session=session,
                     log=adicionar_log,
@@ -1021,10 +1346,22 @@ def aba_admin_sior_encaminhar_devedores(
                     f"{resumo['total_autos']} auto(s) informado(s)."
                 )
 
+                atualizar_progresso_encaminhamento(
+                    {
+                        "fase": "iniciando",
+                        "mensagem": (
+                            f"Sessão validada com {total_cookies} cookie(s). "
+                            f"Iniciando {resumo['total_combinacoes']} combinação(ões) "
+                            "Devedor/Equipe."
+                        ),
+                    }
+                )
+
                 resultado = executar_encaminhamento_devedores(
                     session=session,
                     df_molde=df_molde,
                     log=adicionar_log,
+                    progresso=atualizar_progresso_encaminhamento,
                     validar_qtde_informada=True,
                     pausa_entre_devedores=0.5,
                 )
@@ -1048,7 +1385,6 @@ def aba_admin_sior_encaminhar_devedores(
                 )
 
                 estado["caminho_saida"] = caminho_logs
-
                 registrar_arquivo("XLSX de logs", caminho_logs)
 
                 total_sucesso = (
@@ -1074,9 +1410,28 @@ def aba_admin_sior_encaminhar_devedores(
                     else 0
                 )
 
-                adicionar_log(
-                    f"🎉 Execução finalizada. Devedores com sucesso: {total_sucesso} | "
-                    f"Erros: {total_erro} | Autos encaminhados: {autos_sucesso}."
+                mensagem_final = (
+                    f"Execução finalizada com {total_sucesso} sucesso(s), "
+                    f"{total_erro} erro(s) e {autos_sucesso} auto(s) encaminhado(s)."
+                )
+                adicionar_log(f"🎉 {mensagem_final}")
+
+                atualizar_progresso_encaminhamento(
+                    {
+                        "fase": "concluido",
+                        "mensagem": mensagem_final,
+                        "processados": total_combinacoes,
+                        "total": total_combinacoes,
+                        "restantes": 0,
+                        "percentual": 100.0,
+                        "eta_segundos": 0.0,
+                        "previsao_termino": datetime.now().strftime(
+                            "%d/%m/%Y %H:%M:%S"
+                        ),
+                        "sucessos": total_sucesso,
+                        "erros": total_erro,
+                        "autos_encaminhados": autos_sucesso,
+                    }
                 )
 
                 btn_exportar_logs.visible = True
@@ -1102,7 +1457,18 @@ def aba_admin_sior_encaminhar_devedores(
 
             except Exception as ex:
                 adicionar_log(f"❌ Erro durante execução: {ex}")
-                adicionar_log(traceback.format_exc())
+
+                atualizar_progresso_encaminhamento(
+                    {
+                        "fase": "erro",
+                        "mensagem": str(ex),
+                    }
+                )
+
+                try:
+                    traceback.print_exc()
+                except Exception:
+                    pass
 
                 exportar_xlsx_logs_em_erro()
 
@@ -1132,8 +1498,6 @@ def aba_admin_sior_encaminhar_devedores(
 
                 btn_selecionar.disabled = False
                 btn_baixar_molde.disabled = False
-
-                progress.visible = False
 
                 desbloquear()
 
@@ -1184,7 +1548,9 @@ def aba_admin_sior_encaminhar_devedores(
                             "códigos 3, 4 e 5 = Equipes Cobrança 3, 4 e 5. "
                             "Antes da execução, será exibida uma janela de confirmação com o total "
                             "de devedores, autos e equipes. Ao final, será gerado XLSX com logs, "
-                            "detalhes dos autos retornados e resumo por equipe.",
+                            "detalhes dos autos retornados e resumo por equipe. Durante a execução, "
+                            "o painel azul exibirá percentual, duração, velocidade e previsão dinâmica; "
+                            "somente os eventos mais relevantes permanecerão visíveis na tela.",
                             size=DEFAULT_FONT_SIZE,
                             selectable=True,
                         ),
@@ -1221,21 +1587,24 @@ def aba_admin_sior_encaminhar_devedores(
 
             container_preview,
 
-            status,
-
-            progress,
+            painel_progresso_encaminhamento,
 
             ft.Container(
                 content=ft.Column(
                     controls=[
                         ft.Text(
-                            "📋 Acompanhamento da execução",
+                            "📋 Eventos relevantes da execução",
                             size=DEFAULT_FONT_SIZE + 1,
                             weight="bold",
                         ),
+                        ft.Text(
+                            "A tela mantém somente os 8 eventos mais recentes. O detalhamento completo permanece no XLSX.",
+                            size=max(10, DEFAULT_FONT_SIZE - 1),
+                            color=ft.Colors.GREY_600,
+                        ),
                         log_execucao,
                     ],
-                    spacing=10,
+                    spacing=8,
                 ),
                 padding=10,
                 border_radius=10,

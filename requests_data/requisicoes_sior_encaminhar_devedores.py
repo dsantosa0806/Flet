@@ -4,7 +4,8 @@
 import time
 import uuid
 import unicodedata
-from datetime import datetime
+from collections import deque
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote, urlencode
 
@@ -118,6 +119,7 @@ COLUNAS_DETALHE = [
 ]
 
 LogFn = Optional[Callable[[str], None]]
+ProgressFn = Optional[Callable[[Dict[str, Any]], None]]
 
 
 # ==========================================================
@@ -126,6 +128,17 @@ LogFn = Optional[Callable[[str], None]]
 def _log(log: LogFn, mensagem: str) -> None:
     if log:
         log(mensagem)
+
+
+def _emitir_progresso(progresso: ProgressFn, dados: Dict[str, Any]) -> None:
+    """Emite progresso sem permitir que falhas da interface interrompam a execução."""
+    if not progresso:
+        return
+
+    try:
+        progresso(dados)
+    except Exception:
+        pass
 
 
 def _guid(session: requests.Session) -> str:
@@ -520,8 +533,10 @@ def executar_encaminhamento_devedores(
     session: requests.Session,
     df_molde: pd.DataFrame,
     log: LogFn = None,
+    progresso: ProgressFn = None,
     validar_qtde_informada: bool = True,
     pausa_entre_devedores: float = 0.5,
+    janela_media_duracao: int = 30,
 ) -> Dict[str, pd.DataFrame]:
     """
     Executa o fluxo completo por linha/combinação Devedor + EquipeCod.
@@ -530,8 +545,30 @@ def executar_encaminhamento_devedores(
     - se validar_qtde_informada=True, o POST só é enviado quando a quantidade
       retornada pelo SIOR é igual à Qtde informada na planilha. Isso evita
       encaminhar mais autos do que o administrador confirmou.
+
+    O callback ``progresso`` recebe uma atualização consolidada por item
+    processado, evitando múltiplas renderizações da interface para cada
+    mensagem interna do fluxo.
     """
     if df_molde is None or df_molde.empty:
+        _emitir_progresso(
+            progresso,
+            {
+                "fase": "concluido",
+                "mensagem": "Nenhum devedor disponível para encaminhamento.",
+                "processados": 0,
+                "total": 0,
+                "restantes": 0,
+                "percentual": 100.0,
+                "tempo_decorrido_segundos": 0.0,
+                "velocidade_itens_min": None,
+                "eta_segundos": 0.0,
+                "previsao_termino": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+                "sucessos": 0,
+                "erros": 0,
+                "autos_encaminhados": 0,
+            },
+        )
         return {
             "logs": pd.DataFrame(columns=COLUNAS_LOG),
             "detalhes": pd.DataFrame(columns=COLUNAS_DETALHE),
@@ -541,18 +578,86 @@ def executar_encaminhamento_devedores(
     registros_detalhes: List[Dict[str, Any]] = []
 
     total_linhas = len(df_molde)
+    inicio_execucao = time.monotonic()
+    duracoes_recentes = deque(maxlen=max(3, int(janela_media_duracao or 30)))
+    total_sucessos = 0
+    total_erros = 0
+    autos_encaminhados = 0
+
+    def emitir_progresso_item(
+        *,
+        processados: int,
+        fase: str,
+        mensagem: str,
+        devedor_atual: str = "",
+        equipe_destino: str = "",
+    ) -> None:
+        agora_monotonic = time.monotonic()
+        restantes = max(0, total_linhas - processados)
+        percentual = (processados / total_linhas * 100.0) if total_linhas else 100.0
+        decorrido = max(0.0, agora_monotonic - inicio_execucao)
+
+        media_segundos = None
+        velocidade_itens_min = None
+        eta_segundos = None
+        previsao_termino = None
+
+        if len(duracoes_recentes) >= 3:
+            media_segundos = sum(duracoes_recentes) / len(duracoes_recentes)
+            if media_segundos > 0:
+                velocidade_itens_min = 60.0 / media_segundos
+                eta_segundos = media_segundos * restantes
+                previsao_termino = (
+                    datetime.now() + timedelta(seconds=eta_segundos)
+                ).strftime("%d/%m/%Y %H:%M:%S")
+
+        if fase == "concluido":
+            eta_segundos = 0.0
+            previsao_termino = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+
+        _emitir_progresso(
+            progresso,
+            {
+                "fase": fase,
+                "mensagem": mensagem,
+                "processados": min(processados, total_linhas),
+                "total": total_linhas,
+                "restantes": restantes,
+                "percentual": percentual,
+                "tempo_decorrido_segundos": decorrido,
+                "media_segundos_item": media_segundos,
+                "velocidade_itens_min": velocidade_itens_min,
+                "eta_segundos": eta_segundos,
+                "previsao_termino": previsao_termino,
+                "sucessos": total_sucessos,
+                "erros": total_erros,
+                "autos_encaminhados": autos_encaminhados,
+                "devedor_atual": devedor_atual,
+                "equipe_destino": equipe_destino,
+            },
+        )
+
+    emitir_progresso_item(
+        processados=0,
+        fase="iniciando",
+        mensagem=f"Preparando o encaminhamento de {total_linhas} combinação(ões) Devedor/Equipe.",
+    )
 
     for idx, row in df_molde.reset_index(drop=True).iterrows():
         ordem = idx + 1
         devedor = str(row.get("Devedor", "")).strip()
         qtde_informada = int(row.get("Qtde", 0) or 0)
         equipe_codigo = str(row.get("EquipeCod", "")).strip()
+        equipe_destino = descricao_equipe_por_codigo(equipe_codigo)
+        inicio_item = time.monotonic()
+        status_item = "ERRO"
+        mensagem_item = "Falha não identificada durante o processamento."
 
         try:
             _log(
                 log,
                 f"🚀 {ordem}/{total_linhas} | Devedor {devedor} | "
-                f"{descricao_equipe_por_codigo(equipe_codigo)} | Qtde informada {qtde_informada}."
+                f"{equipe_destino} | Qtde informada {qtde_informada}."
             )
 
             resultado_get = listar_detalhe_auto_infracao_devedor(
@@ -577,7 +682,7 @@ def executar_encaminhamento_devedores(
                         "QtdeInformada": qtde_informada,
                         "EquipeCod": equipe_codigo,
                         "EquipeNome": nome_equipe_por_codigo(equipe_codigo),
-                        "EquipeDestino": descricao_equipe_por_codigo(equipe_codigo),
+                        "EquipeDestino": equipe_destino,
                         "StatusAcao": "RETORNADO_GET",
                         "CodigoProcessoCobranca": item.get("CodigoProcessoCobranca", ""),
                         "CobrancaRowVersion": item.get("CobrancaRowVersion", ""),
@@ -589,8 +694,8 @@ def executar_encaminhamento_devedores(
                 )
 
             if qtde_selecionada <= 0 or not payload:
-                mensagem = "Nenhum auto válido retornado pelo SIOR para encaminhamento."
-                _log(log, f"⚠ {devedor}: {mensagem}")
+                mensagem_item = "Nenhum auto válido retornado pelo SIOR para encaminhamento."
+                _log(log, f"⚠ {devedor}: {mensagem_item}")
 
                 registros_logs.append(
                     _registro_log(
@@ -601,18 +706,17 @@ def executar_encaminhamento_devedores(
                         qtde_retornada=qtde_retornada,
                         qtde_selecionada=qtde_selecionada,
                         status="ERRO",
-                        mensagem=mensagem,
+                        mensagem=mensagem_item,
                     )
                 )
-                continue
 
-            if validar_qtde_informada and qtde_retornada != qtde_informada:
-                mensagem = (
+            elif validar_qtde_informada and qtde_retornada != qtde_informada:
+                mensagem_item = (
                     "Divergência de quantidade. "
                     f"Planilha informou {qtde_informada}, mas o SIOR retornou {qtde_retornada}. "
                     "POST não enviado por segurança."
                 )
-                _log(log, f"❌ {devedor}: {mensagem}")
+                _log(log, f"❌ {devedor}: {mensagem_item}")
 
                 registros_logs.append(
                     _registro_log(
@@ -623,40 +727,46 @@ def executar_encaminhamento_devedores(
                         qtde_retornada=qtde_retornada,
                         qtde_selecionada=qtde_selecionada,
                         status="ERRO",
-                        mensagem=mensagem,
+                        mensagem=mensagem_item,
                     )
                 )
-                continue
 
-            resposta_post = encaminhar_selecionados_devedor(
-                session=session,
-                payload_selecionados=payload,
-                devedor=devedor,
-                log=log,
-            )
-
-            registros_logs.append(
-                _registro_log(
-                    ordem=ordem,
+            else:
+                resposta_post = encaminhar_selecionados_devedor(
+                    session=session,
+                    payload_selecionados=payload,
                     devedor=devedor,
-                    qtde_informada=qtde_informada,
-                    equipe_codigo=equipe_codigo,
-                    qtde_retornada=qtde_retornada,
-                    qtde_selecionada=qtde_selecionada,
-                    status="SUCESSO",
-                    mensagem="Encaminhamento realizado com sucesso no SIOR.",
-                    resposta=resposta_post,
+                    log=log,
                 )
-            )
 
-            # Atualiza os detalhes daquele devedor para indicar que a ação efetivou.
-            for item in registros_detalhes:
-                if item.get("Ordem") == ordem:
-                    item["StatusAcao"] = "ENCAMINHADO"
+                registros_logs.append(
+                    _registro_log(
+                        ordem=ordem,
+                        devedor=devedor,
+                        qtde_informada=qtde_informada,
+                        equipe_codigo=equipe_codigo,
+                        qtde_retornada=qtde_retornada,
+                        qtde_selecionada=qtde_selecionada,
+                        status="SUCESSO",
+                        mensagem="Encaminhamento realizado com sucesso no SIOR.",
+                        resposta=resposta_post,
+                    )
+                )
+
+                for item in registros_detalhes:
+                    if item.get("Ordem") == ordem:
+                        item["StatusAcao"] = "ENCAMINHADO"
+
+                status_item = "SUCESSO"
+                mensagem_item = (
+                    f"Devedor {devedor} encaminhado para {equipe_destino} "
+                    f"com {qtde_selecionada} auto(s)."
+                )
+                autos_encaminhados += qtde_selecionada
 
         except Exception as ex:
-            mensagem = str(ex)
-            _log(log, f"❌ Falha no devedor {devedor}: {mensagem}")
+            mensagem_item = str(ex)
+            _log(log, f"❌ Falha no devedor {devedor}: {mensagem_item}")
 
             registros_logs.append(
                 _registro_log(
@@ -667,11 +777,42 @@ def executar_encaminhamento_devedores(
                     qtde_retornada=0,
                     qtde_selecionada=0,
                     status="ERRO",
-                    mensagem=mensagem,
+                    mensagem=mensagem_item,
                 )
             )
 
-        time.sleep(pausa_entre_devedores)
+        finally:
+            pausa_estimada = (
+                max(0.0, float(pausa_entre_devedores))
+                if pausa_entre_devedores and ordem < total_linhas
+                else 0.0
+            )
+            duracao_item = max(0.001, time.monotonic() - inicio_item) + pausa_estimada
+            duracoes_recentes.append(duracao_item)
+
+            if status_item == "SUCESSO":
+                total_sucessos += 1
+            else:
+                total_erros += 1
+
+            fase_item = "concluido" if ordem == total_linhas else "processando"
+            mensagem_progresso = (
+                f"Encaminhamento concluído: {total_sucessos} sucesso(s), "
+                f"{total_erros} erro(s) e {autos_encaminhados} auto(s) encaminhado(s)."
+                if fase_item == "concluido"
+                else mensagem_item
+            )
+
+            emitir_progresso_item(
+                processados=ordem,
+                fase=fase_item,
+                mensagem=mensagem_progresso,
+                devedor_atual=devedor,
+                equipe_destino=equipe_destino,
+            )
+
+            if pausa_estimada:
+                time.sleep(pausa_estimada)
 
     df_logs = pd.DataFrame(registros_logs)
     df_detalhes = pd.DataFrame(registros_detalhes)

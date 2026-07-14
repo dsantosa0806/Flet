@@ -9,6 +9,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from collections import deque
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -23,6 +24,7 @@ import requests
 BACKEND = "https://supersapiensbackend.agu.gov.br"
 URL_PROCESSO = f"{BACKEND}/v1/administrativo/processo"
 URL_TAREFA = f"{BACKEND}/v1/administrativo/tarefa"
+URL_INTERESSADO = f"{BACKEND}/v1/administrativo/interessado"
 
 SETOR_NUCRED_ID = 34430
 SETOR_NUCRED_NOME = "NÚCLEO DE COBRANÇA E RECUPERAÇÃO DE CRÉDITOS (COB)"
@@ -37,7 +39,7 @@ INTERVALO_CHECKPOINT = 100
 INTERVALO_LOG = 50
 INTERVALO_PROGRESSO_SEGUNDOS = float(os.getenv("SS_PROGRESS_INTERVAL_SECONDS", "1.0"))
 JANELA_MEDIA_DURACAO = int(os.getenv("SS_PROGRESS_ROLLING_WINDOW", "60"))
-VERSAO_VARREDURA = "2.3-filtro-especies"
+VERSAO_VARREDURA = "2.4-polos-interessados"
 
 LogFn = Optional[Callable[[str], None]]
 ProgressFn = Optional[Callable[[Dict[str, Any]], None]]
@@ -392,7 +394,7 @@ class ClienteSapiens:
 
 
 # ==========================================================
-# PROCESSO POR NUP
+# PROCESSO POR NUP E INTERESSADOS POR POLO
 # ==========================================================
 PROCESSO_POPULATE = [
     "modalidadeMeio",
@@ -401,9 +403,217 @@ PROCESSO_POPULATE = [
     "setorAtual",
     "setorAtual.especieSetor",
     "setorAtual.unidade",
+    # Mantidos como fallback. A classificação oficial dos polos é feita
+    # pela consulta específica ao endpoint /administrativo/interessado.
     "interessados",
     "interessados.pessoa",
 ]
+
+INTERESSADO_POPULATE = [
+    "populateAll",
+    "pessoa",
+]
+
+POLO_PASSIVO = "POLO PASSIVO"
+POLO_ATIVO = "POLO ATIVO"
+POLO_NAO_IDENTIFICADO = "NÃO IDENTIFICADO"
+
+
+def _normalizar_texto_classificacao(valor: Any) -> str:
+    texto = unicodedata.normalize("NFKD", str(valor or ""))
+    texto = "".join(
+        caractere for caractere in texto
+        if not unicodedata.combining(caractere)
+    )
+    return re.sub(r"\s+", " ", texto).strip().upper()
+
+
+def _classificar_polo(modalidade: Any) -> str:
+    """
+    Classifica a modalidade do interessado de forma resiliente.
+
+    Regras conhecidas do Super Sapiens:
+      - modalidade 2 / REQUERIDO = polo passivo;
+      - modalidade 1 / REQUERENTE = polo ativo.
+    """
+    dados = modalidade if isinstance(modalidade, dict) else {}
+
+    try:
+        modalidade_id = int(dados.get("id"))
+    except (TypeError, ValueError):
+        modalidade_id = None
+
+    if modalidade_id == 2:
+        return POLO_PASSIVO
+    if modalidade_id == 1:
+        return POLO_ATIVO
+
+    texto = _normalizar_texto_classificacao(
+        " ".join(
+            str(dados.get(chave) or "")
+            for chave in ("valor", "descricao", "nome")
+        )
+    )
+
+    if "POLO PASSIVO" in texto or "REQUERIDO" in texto:
+        return POLO_PASSIVO
+    if "POLO ATIVO" in texto or "REQUERENTE" in texto:
+        return POLO_ATIVO
+
+    return POLO_NAO_IDENTIFICADO
+
+
+def _achatar_interessado(interessado: Any) -> Dict[str, Any]:
+    """Extrai os dados do vínculo, pessoa e modalidade do interessado."""
+    vinculo = interessado if isinstance(interessado, dict) else {}
+    pessoa = vinculo.get("pessoa") if isinstance(vinculo.get("pessoa"), dict) else {}
+    modalidade = (
+        vinculo.get("modalidadeInteressado")
+        if isinstance(vinculo.get("modalidadeInteressado"), dict)
+        else {}
+    )
+    documento_original = pessoa.get("numeroDocumentoPrincipal")
+
+    return {
+        "VinculoId": vinculo.get("id"),
+        "VinculoUUID": vinculo.get("uuid"),
+        "PessoaId": pessoa.get("id"),
+        "PessoaUUID": pessoa.get("uuid"),
+        "Nome": pessoa.get("nome"),
+        "Documento": _formatar_documento(documento_original),
+        "DocumentoOriginal": documento_original,
+        "DataNascimento": pessoa.get("dataNascimento"),
+        "ModalidadeId": modalidade.get("id"),
+        "ModalidadeUUID": modalidade.get("uuid"),
+        "ModalidadeValor": modalidade.get("valor"),
+        "ModalidadeDescricao": modalidade.get("descricao"),
+        "Polo": _classificar_polo(modalidade),
+    }
+
+
+def _campos_interessados(
+    interessados_brutos: Any,
+    status_consulta: str = "Sucesso",
+    detalhe_erro: str = "",
+) -> Dict[str, Any]:
+    """
+    Monta as colunas dos interessados com posição semântica fixa:
+      - Interessado1: primeiro interessado do POLO PASSIVO;
+      - Interessado2: primeiro interessado do POLO ATIVO.
+
+    Os demais interessados continuam preservados nas colunas agregadas e no JSON.
+    """
+    if not isinstance(interessados_brutos, list):
+        interessados_brutos = []
+
+    interessados = [_achatar_interessado(item) for item in interessados_brutos]
+    interessados_validos = [
+        item for item in interessados
+        if any(
+            item.get(chave) not in (None, "")
+            for chave in (
+                "VinculoId",
+                "PessoaId",
+                "Nome",
+                "Documento",
+                "ModalidadeId",
+            )
+        )
+    ]
+
+    passivos = [item for item in interessados_validos if item.get("Polo") == POLO_PASSIVO]
+    ativos = [item for item in interessados_validos if item.get("Polo") == POLO_ATIVO]
+    nao_identificados = [
+        item
+        for item in interessados_validos
+        if item.get("Polo") not in (POLO_PASSIVO, POLO_ATIVO)
+    ]
+
+    # Ordem estável e útil para as colunas agregadas/JSON.
+    interessados_ordenados = passivos + ativos + nao_identificados
+
+    ids = [
+        str(item.get("PessoaId"))
+        for item in interessados_ordenados
+        if item.get("PessoaId") not in (None, "")
+    ]
+    nomes = [
+        str(item.get("Nome"))
+        for item in interessados_ordenados
+        if item.get("Nome") not in (None, "")
+    ]
+    documentos = [
+        str(item.get("Documento"))
+        for item in interessados_ordenados
+        if item.get("Documento") not in (None, "")
+    ]
+    polos = [
+        str(item.get("Polo"))
+        for item in interessados_ordenados
+        if item.get("Polo") not in (None, "")
+    ]
+
+    resumos = []
+    for item in interessados_ordenados:
+        partes = []
+        if item.get("Polo"):
+            partes.append(str(item["Polo"]))
+        if item.get("ModalidadeValor"):
+            partes.append(str(item["ModalidadeValor"]))
+        if item.get("PessoaId") not in (None, ""):
+            partes.append(f"ID {item['PessoaId']}")
+        if item.get("Nome"):
+            partes.append(str(item["Nome"]))
+        if item.get("Documento"):
+            partes.append(str(item["Documento"]))
+        if item.get("DataNascimento"):
+            partes.append(f"Nascimento {item['DataNascimento']}")
+        resumos.append(" - ".join(partes))
+
+    interessado1_passivo = passivos[0] if passivos else {}
+    interessado2_ativo = ativos[0] if ativos else {}
+
+    def campos_posicao(prefixo: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            f"{prefixo}_VinculoId": item.get("VinculoId", ""),
+            f"{prefixo}_VinculoUUID": item.get("VinculoUUID", ""),
+            f"{prefixo}_PessoaId": item.get("PessoaId", ""),
+            f"{prefixo}_PessoaUUID": item.get("PessoaUUID", ""),
+            f"{prefixo}_Nome": item.get("Nome", ""),
+            f"{prefixo}_Documento": item.get("Documento", ""),
+            f"{prefixo}_DataNascimento": item.get("DataNascimento", ""),
+            f"{prefixo}_Polo": item.get("Polo", ""),
+            f"{prefixo}_ModalidadeId": item.get("ModalidadeId", ""),
+            f"{prefixo}_ModalidadeUUID": item.get("ModalidadeUUID", ""),
+            f"{prefixo}_ModalidadeValor": item.get("ModalidadeValor", ""),
+            f"{prefixo}_ModalidadeDescricao": item.get("ModalidadeDescricao", ""),
+        }
+
+    return {
+        "Processo_InteressadosStatusConsulta": status_consulta,
+        "Processo_InteressadosDetalheErro": detalhe_erro,
+        "Processo_InteressadosQuantidade": len(interessados_ordenados),
+        "Processo_InteressadosPassivosQuantidade": len(passivos),
+        "Processo_InteressadosAtivosQuantidade": len(ativos),
+        "Processo_InteressadosNaoIdentificadosQuantidade": len(nao_identificados),
+        "Processo_InteressadosIds": " | ".join(ids),
+        "Processo_InteressadosNomes": " | ".join(nomes),
+        "Processo_InteressadosDocumentos": " | ".join(documentos),
+        "Processo_InteressadosPolos": " | ".join(polos),
+        "Processo_InteressadosResumo": " || ".join(resumos),
+        "Processo_InteressadosJSON": json.dumps(
+            interessados_ordenados,
+            ensure_ascii=False,
+        ),
+        **campos_posicao(
+            "Processo_Interessado1",
+            interessado1_passivo,
+        ),
+        **campos_posicao(
+            "Processo_Interessado2",
+            interessado2_ativo,
+        ),
+    }
 
 
 def _processo_vazio(status: str, detalhe: str = "") -> Dict[str, Any]:
@@ -442,116 +652,162 @@ def _processo_vazio(status: str, detalhe: str = "") -> Dict[str, Any]:
         "Processo_AcessoRestrito": "",
         "Processo_HasBookmark": "",
         "Processo_HasFundamentacaoRestricao": "",
-        "Processo_InteressadosQuantidade": "",
-        "Processo_InteressadosIds": "",
-        "Processo_InteressadosNomes": "",
-        "Processo_InteressadosDocumentos": "",
-        "Processo_InteressadosResumo": "",
-        "Processo_InteressadosJSON": "",
-        "Processo_Interessado1_VinculoId": "",
-        "Processo_Interessado1_VinculoUUID": "",
-        "Processo_Interessado1_PessoaId": "",
-        "Processo_Interessado1_PessoaUUID": "",
-        "Processo_Interessado1_Nome": "",
-        "Processo_Interessado1_Documento": "",
-        "Processo_Interessado1_DataNascimento": "",
-        "Processo_Interessado2_VinculoId": "",
-        "Processo_Interessado2_VinculoUUID": "",
-        "Processo_Interessado2_PessoaId": "",
-        "Processo_Interessado2_PessoaUUID": "",
-        "Processo_Interessado2_Nome": "",
-        "Processo_Interessado2_Documento": "",
-        "Processo_Interessado2_DataNascimento": "",
+        **_campos_interessados(
+            [],
+            status_consulta="Não consultado",
+            detalhe_erro="O processo não estava disponível para consultar interessados.",
+        ),
         "Processo_CriadoEm": "",
         "Processo_AtualizadoEm": "",
     }
 
 
-def _achatar_interessado(interessado: Any) -> Dict[str, Any]:
-    """Extrai os dados conhecidos do vínculo de interessado e da pessoa."""
-    vinculo = interessado if isinstance(interessado, dict) else {}
-    pessoa = vinculo.get("pessoa") if isinstance(vinculo.get("pessoa"), dict) else {}
-    documento_original = pessoa.get("numeroDocumentoPrincipal")
+def consultar_interessados_por_processo(
+    cliente: ClienteSapiens,
+    processo_id: Any,
+) -> Dict[str, Any]:
+    """Consulta a capa do processo e classifica os interessados por polo."""
+    processo_id_normalizado = _normalizar_id(processo_id)
+    if not processo_id_normalizado or not processo_id_normalizado.isdigit():
+        return _campos_interessados(
+            [],
+            status_consulta="ID de processo inválido",
+            detalhe_erro="Não foi possível consultar os polos sem uma ID de processo válida.",
+        )
 
-    return {
-        "VinculoId": vinculo.get("id"),
-        "VinculoUUID": vinculo.get("uuid"),
-        "PessoaId": pessoa.get("id"),
-        "PessoaUUID": pessoa.get("uuid"),
-        "Nome": pessoa.get("nome"),
-        "Documento": _formatar_documento(documento_original),
-        "DocumentoOriginal": documento_original,
-        "DataNascimento": pessoa.get("dataNascimento"),
-    }
+    limite = 100
+    offset = 0
+    entidades_acumuladas: List[Dict[str, Any]] = []
+    total_api: Optional[int] = None
+
+    while True:
+        params = {
+            "where": json.dumps(
+                {"processo.id": f"eq:{int(processo_id_normalizado)}"},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            "limit": limite,
+            "offset": offset,
+            "order": json.dumps({}, separators=(",", ":")),
+            "populate": json.dumps(
+                INTERESSADO_POPULATE,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            "context": json.dumps({}, separators=(",", ":")),
+        }
+
+        try:
+            resp = cliente.get(
+                URL_INTERESSADO,
+                params=params,
+                descricao=(
+                    "consulta dos interessados/polos do processo "
+                    f"{processo_id_normalizado}"
+                ),
+            )
+        except Exception as ex:
+            return _campos_interessados(
+                entidades_acumuladas,
+                status_consulta="Erro",
+                detalhe_erro=str(ex),
+            )
+
+        if resp.status_code != 200:
+            return _campos_interessados(
+                entidades_acumuladas,
+                status_consulta=f"Erro HTTP {resp.status_code}",
+                detalhe_erro=_texto_erro_resposta(resp),
+            )
+
+        try:
+            dados = resp.json()
+        except Exception as ex:
+            return _campos_interessados(
+                entidades_acumuladas,
+                status_consulta="JSON inválido",
+                detalhe_erro=str(ex),
+            )
+
+        entidades = dados.get("entities") if isinstance(dados, dict) else None
+        if not isinstance(entidades, list):
+            return _campos_interessados(
+                entidades_acumuladas,
+                status_consulta="Resposta inválida",
+                detalhe_erro="O endpoint de interessados não retornou a lista 'entities'.",
+            )
+
+        entidades_acumuladas.extend(entidades)
+        total_api = dados.get("total", total_api) if isinstance(dados, dict) else total_api
+
+        if not entidades:
+            break
+
+        if total_api is not None:
+            try:
+                if len(entidades_acumuladas) >= int(total_api):
+                    break
+            except (TypeError, ValueError):
+                pass
+
+        if len(entidades) < limite:
+            break
+
+        offset += limite
+
+    if not entidades_acumuladas:
+        return _campos_interessados(
+            [],
+            status_consulta="Não encontrado",
+            detalhe_erro="Nenhum interessado foi retornado para o processo.",
+        )
+
+    return _campos_interessados(
+        entidades_acumuladas,
+        status_consulta="Sucesso",
+        detalhe_erro="",
+    )
 
 
-def _campos_interessados(data: dict) -> Dict[str, Any]:
-    interessados_brutos = data.get("interessados") or []
-    if not isinstance(interessados_brutos, list):
-        interessados_brutos = []
-
-    interessados = [_achatar_interessado(item) for item in interessados_brutos]
-    interessados_validos = [
-        item for item in interessados
-        if any(item.get(chave) not in (None, "") for chave in ("PessoaId", "Nome", "Documento"))
-    ]
-
-    ids = [str(item.get("PessoaId")) for item in interessados_validos if item.get("PessoaId") not in (None, "")]
-    nomes = [str(item.get("Nome")) for item in interessados_validos if item.get("Nome") not in (None, "")]
-    documentos = [str(item.get("Documento")) for item in interessados_validos if item.get("Documento") not in (None, "")]
-
-    resumos = []
-    for item in interessados_validos:
-        partes = []
-        if item.get("PessoaId") not in (None, ""):
-            partes.append(f"ID {item['PessoaId']}")
-        if item.get("Nome"):
-            partes.append(str(item["Nome"]))
-        if item.get("Documento"):
-            partes.append(str(item["Documento"]))
-        if item.get("DataNascimento"):
-            partes.append(f"Nascimento {item['DataNascimento']}")
-        resumos.append(" - ".join(partes))
-
-    primeiro = interessados_validos[0] if len(interessados_validos) >= 1 else {}
-    segundo = interessados_validos[1] if len(interessados_validos) >= 2 else {}
-
-    return {
-        "Processo_InteressadosQuantidade": len(interessados_validos),
-        "Processo_InteressadosIds": " | ".join(ids),
-        "Processo_InteressadosNomes": " | ".join(nomes),
-        "Processo_InteressadosDocumentos": " | ".join(documentos),
-        "Processo_InteressadosResumo": " || ".join(resumos),
-        "Processo_InteressadosJSON": json.dumps(interessados_validos, ensure_ascii=False),
-        "Processo_Interessado1_VinculoId": primeiro.get("VinculoId", ""),
-        "Processo_Interessado1_VinculoUUID": primeiro.get("VinculoUUID", ""),
-        "Processo_Interessado1_PessoaId": primeiro.get("PessoaId", ""),
-        "Processo_Interessado1_PessoaUUID": primeiro.get("PessoaUUID", ""),
-        "Processo_Interessado1_Nome": primeiro.get("Nome", ""),
-        "Processo_Interessado1_Documento": primeiro.get("Documento", ""),
-        "Processo_Interessado1_DataNascimento": primeiro.get("DataNascimento", ""),
-        "Processo_Interessado2_VinculoId": segundo.get("VinculoId", ""),
-        "Processo_Interessado2_VinculoUUID": segundo.get("VinculoUUID", ""),
-        "Processo_Interessado2_PessoaId": segundo.get("PessoaId", ""),
-        "Processo_Interessado2_PessoaUUID": segundo.get("PessoaUUID", ""),
-        "Processo_Interessado2_Nome": segundo.get("Nome", ""),
-        "Processo_Interessado2_Documento": segundo.get("Documento", ""),
-        "Processo_Interessado2_DataNascimento": segundo.get("DataNascimento", ""),
-    }
-
-
-def achatar_processo(data: dict) -> Dict[str, Any]:
+def achatar_processo(
+    data: dict,
+    campos_interessados: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     especie = data.get("especieProcesso") or {}
     genero = especie.get("generoProcesso") or {}
     modalidade = data.get("modalidadeMeio") or {}
     setor = data.get("setorAtual") or {}
     especie_setor = setor.get("especieSetor") or {}
     unidade = setor.get("unidade") or {}
-    campos_interessados = _campos_interessados(data)
+
+    if campos_interessados is None:
+        campos_interessados = _campos_interessados(
+            data.get("interessados") or [],
+            status_consulta="Fallback sem modalidade",
+            detalhe_erro=(
+                "Os interessados vieram no retorno do processo, mas sem garantia "
+                "de classificação por polo."
+            ),
+        )
+
+    status_interessados = str(
+        campos_interessados.get("Processo_InteressadosStatusConsulta") or ""
+    )
+    status_processo = "Sucesso" if status_interessados == "Sucesso" else "Parcial"
+    detalhe_processo = ""
+    if status_interessados != "Sucesso":
+        detalhe_processo = (
+            "Processo localizado, mas a consulta/classificação dos interessados "
+            f"não foi concluída: {status_interessados}. "
+            + str(
+                campos_interessados.get("Processo_InteressadosDetalheErro") or ""
+            )
+        ).strip()
 
     return {
-        "Processo_StatusConsulta": "Sucesso",
-        "Processo_DetalheErro": "",
+        "Processo_StatusConsulta": status_processo,
+        "Processo_DetalheErro": detalhe_processo,
         "Processo_Id": data.get("id"),
         "Processo_UUID": data.get("uuid"),
         "Processo_NUP": data.get("NUP"),
@@ -640,7 +896,40 @@ def consultar_processo_por_nup(
             entidade_exata = entidade
             break
 
-    return achatar_processo(entidade_exata or entidades[0])
+    processo = entidade_exata or entidades[0]
+    campos_interessados = consultar_interessados_por_processo(
+        cliente,
+        processo.get("id"),
+    )
+
+    # Se a consulta específica falhar, preserva os interessados do retorno do
+    # processo somente nas colunas agregadas/JSON. Como esse fallback não traz
+    # modalidade confiável, Interessado1/2 permanecem vazios para não inverter polos.
+    if (
+        campos_interessados.get("Processo_InteressadosStatusConsulta") != "Sucesso"
+        and isinstance(processo.get("interessados"), list)
+        and processo.get("interessados")
+    ):
+        status_original = str(
+            campos_interessados.get("Processo_InteressadosStatusConsulta") or "Erro"
+        )
+        detalhe_original = str(
+            campos_interessados.get("Processo_InteressadosDetalheErro") or ""
+        )
+        campos_interessados = _campos_interessados(
+            processo.get("interessados"),
+            status_consulta=status_original,
+            detalhe_erro=(
+                detalhe_original
+                + " Fallback aplicado com interessados sem modalidade; "
+                "os campos Interessado1/Interessado2 não foram preenchidos."
+            ).strip(),
+        )
+
+    return achatar_processo(
+        processo,
+        campos_interessados=campos_interessados,
+    )
 
 
 # ==========================================================
@@ -844,8 +1133,13 @@ def executar_varredura_nucred(
 ) -> Dict[str, Any]:
     """
     Enriquece todas as linhas do CSV NUCRED com:
-      1. dados do processo localizado pelo NUP, incluindo interessados;
-      2. dados da tarefa localizada pelo campo Id.
+      1. dados do processo localizado pelo NUP;
+      2. interessados consultados pela ID do processo e classificados por polo;
+      3. dados da tarefa localizada pelo campo Id.
+
+    Regra das colunas principais:
+      - Processo_Interessado1_* = primeiro interessado do POLO PASSIVO;
+      - Processo_Interessado2_* = primeiro interessado do POLO ATIVO.
 
     Quando ``especies_selecionadas`` for informado, somente as linhas cuja
     coluna ``Especie`` estiver na seleção serão processadas. A previsão dinâmica
@@ -957,7 +1251,12 @@ def executar_varredura_nucred(
             colunas_checkpoint_obrigatorias = {
                 "Varredura_Chave",
                 "Processo_InteressadosQuantidade",
+                "Processo_InteressadosStatusConsulta",
                 "Processo_InteressadosJSON",
+                "Processo_Interessado1_Polo",
+                "Processo_Interessado1_ModalidadeId",
+                "Processo_Interessado2_Polo",
+                "Processo_Interessado2_ModalidadeId",
                 "Varredura_Versao",
                 "Varredura_FiltroHash",
             }
@@ -1102,7 +1401,7 @@ def executar_varredura_nucred(
     )
     _log(
         log,
-        "ℹ️ Cada linha será enriquecida com o processo, seus interessados e a tarefa pelo Id.",
+        "ℹ️ Cada NUP será enriquecido com o processo, os interessados classificados por polo e a tarefa pelo Id.",
     )
 
     try:
