@@ -44,6 +44,9 @@ from views.admin.aba_admin_sior_varredura_encaminhamento import (
 from views.admin.aba_admin_sior_encaminhar_devedores import (
     aba_admin_sior_encaminhar_devedores
 )
+from views.admin.aba_admin_sior_extincao_cobranca import (
+    aba_admin_sior_extincao_cobranca
+)
 from views.admin.aba_admin_sapiens_tarefas_em_aberto_setor import (
     aba_admin_sapiens_tarefas_em_aberto_setor
 )
@@ -388,6 +391,26 @@ def main(page: ft.Page):
                         return
 
                     conteudo_abas.content = aba_admin_sior_reativacao(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_SIOR_Extincao_Cobranca":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sior_extincao_cobranca(
                         ft,
                         DEFAULT_FONT_SIZE,
                         HEADING_FONT_SIZE,
@@ -850,6 +873,14 @@ def main(page: ft.Page):
                                 "Reativação - Cobrança",
                                 ft.Icons.RESTART_ALT,
                                 "ADMIN_SIOR_Reativacao",
+                                largura=280,
+                                permitido=True
+                            ),
+
+                            item_menu(
+                                "Extinção de Cobrança",
+                                ft.Icons.REMOVE_CIRCLE_OUTLINE,
+                                "ADMIN_SIOR_Extincao_Cobranca",
                                 largura=280,
                                 permitido=True
                             ),
