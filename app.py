@@ -6,6 +6,7 @@ from views.aba_consulta_sior_painel_supervisor import aba_consulta_sior_painel_s
 from views.aba_consulta_sior_placa import aba_consulta_sior_placa
 from views.aba_consulta_sior_proprietario import aba_consulta_sior_proprietario
 from views.aba_download import aba_download
+from views.aba_download_editais_v2 import aba_download_editais_v2
 from views.aba_sobre import aba_sobre
 from views.popup_login_sior_manual import aba_login_manual_sior
 from config import (
@@ -599,6 +600,16 @@ def main(page: ft.Page):
                         desbloquear
                     )
 
+                case "SIOR_Download_Editais":
+                    conteudo_abas.content = aba_download_editais_v2(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
                 case "Sapiens_Consulta":
                     conteudo_abas.content = aba_consulta_sapiens(
                         ft,
@@ -1056,6 +1067,13 @@ def main(page: ft.Page):
                     "Download Relatórios",
                     ft.Icons.DOWNLOAD,
                     "SIOR_Download",
+                    largura=240
+                ),
+
+                item_menu(
+                    "Download Editais",
+                    ft.Icons.DESCRIPTION_OUTLINED,
+                    "SIOR_Download_Editais",
                     largura=240
                 ),
 
