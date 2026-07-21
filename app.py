@@ -45,6 +45,9 @@ from views.admin.aba_admin_sior_varredura_encaminhamento import (
 from views.admin.aba_admin_sior_encaminhar_devedores import (
     aba_admin_sior_encaminhar_devedores
 )
+from views.admin.aba_admin_sior_encaminhar_ait import (
+    aba_admin_sior_encaminhar_ait
+)
 from views.admin.aba_admin_sior_extincao_cobranca import (
     aba_admin_sior_extincao_cobranca
 )
@@ -480,6 +483,26 @@ def main(page: ft.Page):
                         desbloquear
                     )
 
+                case "ADMIN_SIOR_Encaminhar_AIT":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sior_encaminhar_ait(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
                 case "ADMIN_SIOR_Recuperacao_PFE":
                     if not IS_ADMIN:
                         conteudo_abas.content = acesso_negado()
@@ -904,20 +927,36 @@ def main(page: ft.Page):
                                 permitido=True
                             ),
 
-                            item_menu(
-                                "Varredura SIOR - Encaminhamento",
-                                ft.Icons.DASHBOARD_OUTLINED,
-                                "ADMIN_SIOR_Varredura_Encaminhamento",
-                                largura=280,
-                                permitido=True
-                            ),
+                            ft.SubmenuButton(
+                                content=texto_submenu_admin(
+                                    "Encaminhamento SIOR",
+                                    ft.Icons.FORWARD_TO_INBOX_OUTLINED
+                                ),
+                                controls=somente_permitidos([
+                                    item_menu(
+                                        "Varredura SIOR - Encaminhamento",
+                                        ft.Icons.DASHBOARD_OUTLINED,
+                                        "ADMIN_SIOR_Varredura_Encaminhamento",
+                                        largura=310,
+                                        permitido=True
+                                    ),
 
-                            item_menu(
-                                "Encaminhar Devedores SIOR",
-                                ft.Icons.SEND,
-                                "ADMIN_SIOR_Encaminhar_Devedores",
-                                largura=280,
-                                permitido=True
+                                    item_menu(
+                                        "Encaminhar Devedores SIOR",
+                                        ft.Icons.SEND,
+                                        "ADMIN_SIOR_Encaminhar_Devedores",
+                                        largura=310,
+                                        permitido=True
+                                    ),
+
+                                    item_menu(
+                                        "Encaminhamento SIOR por AIT",
+                                        ft.Icons.FACT_CHECK_OUTLINED,
+                                        "ADMIN_SIOR_Encaminhar_AIT",
+                                        largura=310,
+                                        permitido=True
+                                    ),
+                                ])
                             ),
 
                             item_menu(
