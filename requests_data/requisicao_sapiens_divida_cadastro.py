@@ -26,6 +26,9 @@ from navegador.login_super_sapiens import (
 from requests_data.requisicao_sapiens_divida_varredura import (
     executar_varredura_administrativa,
 )
+from requests_data.requisicao_sapiens_divida_lancamento import (
+    executar_lancamento_tarefas,
+)
 
 
 # ==========================================================
@@ -106,6 +109,10 @@ COLUNAS_LOG = [
     "PessoaID",
     "CreditoID",
     "NumeroCredito",
+    "StatusLancamentoTarefa",
+    "MensagemLancamentoTarefa",
+    "FaseID",
+    "FaseUUID",
     "Status",
     "Etapa",
     "Mensagem",
@@ -947,6 +954,10 @@ def _registro_log_base(registro: Dict[str, Any]) -> Dict[str, Any]:
         "PessoaID": "",
         "CreditoID": "",
         "NumeroCredito": "",
+        "StatusLancamentoTarefa": "",
+        "MensagemLancamentoTarefa": "",
+        "FaseID": "",
+        "FaseUUID": "",
         "Status": "",
         "Etapa": "",
         "Mensagem": "",
@@ -965,6 +976,8 @@ def executar_cadastro_divida(
     progresso: ProgressFn = None,
     executar_varredura_automatica: bool = True,
     incluir_enderecos_varredura: bool = False,
+    executar_lancamento_automatico: bool = False,
+    confirmacao_dia_atipico_lancamento: bool = False,
 ) -> Dict[str, Any]:
     stop_event = stop_event or threading.Event()
     inicio_execucao = time.monotonic()
@@ -990,6 +1003,13 @@ def executar_cadastro_divida(
     varredura_processos_frames: List[pd.DataFrame] = []
     varreduras_sucesso = 0
     varreduras_erro = 0
+
+    lancamento_logs_frames: List[pd.DataFrame] = []
+    lancamento_sucessos_frames: List[pd.DataFrame] = []
+    lancamento_erros_frames: List[pd.DataFrame] = []
+    lancamento_nao_processados_frames: List[pd.DataFrame] = []
+    lancamentos_sucesso = 0
+    lancamentos_erro = 0
 
     for _, registro in invalidos.iterrows():
         item = registro.to_dict()
@@ -1034,6 +1054,8 @@ def executar_cadastro_divida(
                 "erros": erros_total,
                 "varreduras_sucesso": varreduras_sucesso,
                 "varreduras_erro": varreduras_erro,
+                "lancamentos_sucesso": lancamentos_sucesso,
+                "lancamentos_erro": lancamentos_erro,
                 "percentual": percentual,
                 "tempo_decorrido": _formatar_tempo(decorrido),
                 "tempo_restante": _formatar_tempo(eta_segundos),
@@ -1104,6 +1126,10 @@ def executar_cadastro_divida(
                         "Status": STATUS_SUCESSO,
                         "Mensagem": "Crédito criado com sucesso.",
                         "DataHoraCadastro": log_item["DataHora"],
+                        "StatusLancamentoTarefa": "NÃO SOLICITADO",
+                        "MensagemLancamentoTarefa": "Lançamento automático não solicitado.",
+                        "FaseID": "",
+                        "FaseUUID": "",
                     }
                 )
                 sucessos.append(sucesso)
@@ -1112,6 +1138,79 @@ def executar_cadastro_divida(
                     log,
                     f"✅ {nup} | {auto} | crédito {numero_credito or credito_id or 'criado'}.",
                 )
+
+                # Lançamento opcional da tarefa/fase 40 usando o CréditoID retornado
+                # pelo cadastro. Uma falha nesta etapa não desfaz o crédito criado.
+                if executar_lancamento_automatico:
+                    emitir(f"Crédito {credito_id} criado. Iniciando lançamento da tarefa...")
+                    try:
+                        resultado_lancamento = executar_lancamento_tarefas(
+                            creditos=[
+                                {
+                                    "Ordem": registro.get("Ordem", indice + 1),
+                                    "LinhaExcel": registro.get("LinhaExcel", ""),
+                                    "ID": credito_id,
+                                    "CreditoID": credito_id,
+                                    "NUP": nup,
+                                    "NUMERO1": numero1,
+                                    "NUMERO2": numero2,
+                                }
+                            ],
+                            token=cliente.token,
+                            stop_event=stop_event,
+                            log=log,
+                            progresso=lambda dados_lancamento: emitir(
+                                str(dados_lancamento.get("status") or "Lançando tarefa...")
+                            ),
+                            origem_execucao="POS_CADASTRO",
+                            confirmacao_dia_atipico=confirmacao_dia_atipico_lancamento,
+                        )
+                        if resultado_lancamento.get("token_final"):
+                            cliente.token = resultado_lancamento["token_final"]
+
+                        for chave, destino in [
+                            ("logs", lancamento_logs_frames),
+                            ("sucessos", lancamento_sucessos_frames),
+                            ("erros", lancamento_erros_frames),
+                            ("nao_processados", lancamento_nao_processados_frames),
+                        ]:
+                            frame = resultado_lancamento.get(chave)
+                            if isinstance(frame, pd.DataFrame) and not frame.empty:
+                                destino.append(frame.copy())
+
+                        if resultado_lancamento.get("total_sucessos", 0) > 0:
+                            lancamentos_sucesso += 1
+                            linha_lancamento = resultado_lancamento["sucessos"].iloc[0].to_dict()
+                            sucesso["StatusLancamentoTarefa"] = STATUS_SUCESSO
+                            sucesso["MensagemLancamentoTarefa"] = "Tarefa lançada com sucesso após o cadastro."
+                            sucesso["FaseID"] = linha_lancamento.get("FaseID", "")
+                            sucesso["FaseUUID"] = linha_lancamento.get("FaseUUID", "")
+                            log_item["StatusLancamentoTarefa"] = STATUS_SUCESSO
+                            log_item["MensagemLancamentoTarefa"] = sucesso["MensagemLancamentoTarefa"]
+                            log_item["FaseID"] = sucesso["FaseID"]
+                            log_item["FaseUUID"] = sucesso["FaseUUID"]
+                        else:
+                            lancamentos_erro += 1
+                            mensagem_lancamento = "O crédito foi criado, mas a tarefa não foi lançada."
+                            if isinstance(resultado_lancamento.get("erros"), pd.DataFrame) and not resultado_lancamento["erros"].empty:
+                                mensagem_lancamento = str(
+                                    resultado_lancamento["erros"].iloc[0].get("Mensagem")
+                                    or mensagem_lancamento
+                                )
+                            sucesso["StatusLancamentoTarefa"] = STATUS_ERRO
+                            sucesso["MensagemLancamentoTarefa"] = mensagem_lancamento
+                            log_item["StatusLancamentoTarefa"] = STATUS_ERRO
+                            log_item["MensagemLancamentoTarefa"] = mensagem_lancamento
+                    except Exception as ex_lancamento:
+                        lancamentos_erro += 1
+                        sucesso["StatusLancamentoTarefa"] = STATUS_ERRO
+                        sucesso["MensagemLancamentoTarefa"] = str(ex_lancamento)
+                        log_item["StatusLancamentoTarefa"] = STATUS_ERRO
+                        log_item["MensagemLancamentoTarefa"] = str(ex_lancamento)
+                        _log(
+                            log,
+                            f"⚠️ Crédito {credito_id} criado, mas o lançamento da tarefa falhou: {ex_lancamento}",
+                        )
 
                 # Regra de negócio: todo crédito criado com sucesso dispara imediatamente
                 # a varredura do respectivo processo no Sapiens Administrativo.
@@ -1262,6 +1361,12 @@ def executar_cadastro_divida(
         "sucessos": df_sucessos,
         "erros": df_erros,
         "nao_processados": df_nao_processados,
+        "lancamento_logs": concatenar_frames(lancamento_logs_frames),
+        "lancamento_sucessos": concatenar_frames(lancamento_sucessos_frames),
+        "lancamento_erros": concatenar_frames(lancamento_erros_frames),
+        "lancamento_nao_processados": concatenar_frames(lancamento_nao_processados_frames),
+        "total_lancamentos_sucesso": lancamentos_sucesso,
+        "total_lancamentos_erro": lancamentos_erro,
         "varredura_logs": concatenar_frames(varredura_logs_frames),
         "varredura_ids": concatenar_frames(varredura_ids_frames),
         "varredura_capas": concatenar_frames(varredura_capas_frames),

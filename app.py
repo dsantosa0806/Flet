@@ -22,6 +22,9 @@ from config import (
     IS_TECNICO,
 )
 from views.aba_inicial import aba_inicial
+from views.aba_favoritos import aba_favoritos
+from views.aba_historico import aba_historico
+from views.aba_configuracoes import aba_configuracoes
 from views.aba_consulta_sior_cobranca_devedor import aba_consulta_auto_cobranca_devedor
 from views.aba_copia_pa import aba_copia_pa
 from views.aba_consulta_cadin import aba_consulta_cadin
@@ -61,7 +64,13 @@ from views.admin.aba_admin_sapiens_creditos_suspensos_parcelamento import (
     aba_admin_sapiens_creditos_suspensos_parcelamento
 )
 from views.admin.aba_admin_sapiens_divida import (
-    aba_admin_sapiens_divida
+    aba_admin_sapiens_divida,
+    aba_admin_sapiens_divida_cadastro,
+    aba_admin_sapiens_divida_varredura_solo,
+    aba_admin_sapiens_divida_lancamento_solo,
+)
+from views.admin.aba_admin_sapiens_divida_redistribuicao import (
+    aba_admin_sapiens_divida_redistribuicao,
 )
 from views.admin.aba_admin_sapiens_download_processo import (
     aba_admin_sapiens_download_processo)
@@ -70,6 +79,7 @@ from views.admin.aba_admin_sior_recuperacao_pfe import (
     aba_admin_sior_recuperacao_pfe)
 from views.tela_renovacao_app import exigir_renovacao_antes_de_abrir
 from views.components.assistente_ia_dialog import abrir_assistente_ia_dialog
+from core.user_data import UserDataService, get_route, set_current_service
 
 
 def construir_cabecalho(toggle_switch):
@@ -83,6 +93,15 @@ def main(page: ft.Page):
 
     def montar_aplicacao():
         perfil_atual = obter_perfil_aplicacao()
+        perfil_nome = getattr(perfil_atual, "value", str(perfil_atual))
+        user_data = UserDataService(profile=perfil_nome)
+        set_current_service(user_data)
+        try:
+            user_data.cleanup()
+        except Exception as ex:
+            print(f"Falha na limpeza automática do histórico: {ex}")
+        user_data.record("aplicacao_aberta", destination="Inicio", status="sucesso")
+
         aba_atual = {
             "destino": "Inicio"
         }
@@ -121,11 +140,51 @@ def main(page: ft.Page):
                 expand=True
             )
 
+        def pode_acessar(destino: str) -> bool:
+            destino = str(destino or "").strip()
+            if destino in {"Inicio", "Home_Favoritos", "Home_Historico", "Home_Configuracoes", "Sobre"}:
+                return True
+
+            try:
+                recurso = Recurso(destino)
+                if not tem_permissao(perfil_atual, recurso):
+                    return False
+            except ValueError:
+                pass
+
+            rotas_somente_admin = {
+                "ADMIN_Varredura_SIOR",
+                "ADMIN_Sapiens_Extintos_Pagamento",
+                "ADMIN_SIOR_Suspensao",
+                "ADMIN_SIOR_Reativacao",
+                "ADMIN_SIOR_Extincao_Cobranca",
+                "ADMIN_SIOR_Registro_Pagamento",
+                "ADMIN_SIOR_Varredura_Encaminhamento",
+                "ADMIN_SIOR_Distribuicao_Devedores",
+                "ADMIN_SIOR_Encaminhar_Devedores",
+                "ADMIN_SIOR_Encaminhar_AIT",
+                "ADMIN_SIOR_Recuperacao_PFE",
+                "ADMIN_Sapiens_Tarefas_Em_Aberto_Setor",
+                "ADMIN_Sapiens_Creditos_Suspensos_Parcelamento",
+                "ADMIN_Sapiens_Divida",
+                "ADMIN_Sapiens_Divida_Cadastro",
+                "ADMIN_Sapiens_Divida_Varredura",
+                "ADMIN_Sapiens_Divida_Lancamento",
+                "ADMIN_Sapiens_Divida_Redistribuicao",
+            }
+            if destino in rotas_somente_admin:
+                return IS_ADMIN
+            if destino in {"SIOR_Consulta_Painel_Super", "SIOR_Distribuicao_Processos"}:
+                return not IS_TECNICO
+            return True
+
         bloqueio_navegacao = ft.Ref[bool]()
         bloqueio_navegacao.current = False
 
         fechando_aplicacao = ft.Ref[bool]()
         fechando_aplicacao.current = False
+
+        execucao_atual = {"token": None}
 
         dialogo_versao = ft.AlertDialog(
             modal=True,
@@ -141,7 +200,9 @@ def main(page: ft.Page):
         page.window_height = WINDOW_HEIGHT
         page.scroll = "AUTO"
         page.padding = 25
-        page.theme_mode = "light"
+        preferencias_iniciais = user_data.preferences()
+        tema_inicial = "dark" if preferencias_iniciais.get("tema") == "dark" else "light"
+        page.theme_mode = tema_inicial
         page.window_resizable = True
         page.window_prevent_close = False
 
@@ -160,6 +221,22 @@ def main(page: ft.Page):
 
             fechando_aplicacao.current = True
             bloqueio_navegacao.current = True
+
+            try:
+                if execucao_atual.get("token"):
+                    user_data.end_execution(
+                        execucao_atual.get("token"),
+                        status="interrompido",
+                        details={"motivo": "fechamento_aplicacao"},
+                    )
+                    execucao_atual["token"] = None
+                user_data.record(
+                    "aplicacao_fechada",
+                    destination=aba_atual.get("destino"),
+                    status="sucesso",
+                )
+            except Exception:
+                pass
 
             try:
                 mostrar_alerta(
@@ -223,14 +300,22 @@ def main(page: ft.Page):
         # ALTERNÂNCIA DE TEMA
         # =========================================================
 
-        def toggle_theme(e):
-            page.theme_mode = "dark" if page.theme_mode == "light" else "light"
-            toggle_switch.label = "🌙 Modo Escuro" if page.theme_mode == "light" else "🌞 Modo Claro"
+        def aplicar_tema(tema: str, salvar: bool = False):
+            tema = "dark" if tema == "dark" else "light"
+            page.theme_mode = tema
+            toggle_switch.value = tema == "dark"
+            toggle_switch.label = "🌞 Modo Claro" if tema == "dark" else "🌙 Modo Escuro"
+            if salvar:
+                user_data.update_preferences(tema=tema)
             page.update()
 
+        def toggle_theme(e):
+            tema = "dark" if bool(e.control.value) else "light"
+            aplicar_tema(tema, salvar=True)
+
         toggle_switch = ft.Switch(
-            label="🌙 Modo Escuro",
-            value=False,
+            label="🌞 Modo Claro" if tema_inicial == "dark" else "🌙 Modo Escuro",
+            value=tema_inicial == "dark",
             on_change=toggle_theme,
             tooltip="Alternar claro/escuro"
         )
@@ -271,10 +356,53 @@ def main(page: ft.Page):
             # on_click=abrir_assistente_ia
         )
 
+        def atualizar_botao_favorito():
+            destino = aba_atual.get("destino", "Inicio")
+            rota = get_route(destino)
+            permitido = rota.favorite_allowed and pode_acessar(destino)
+            favorito = permitido and user_data.is_favorite(destino)
+            btn_favorito_atual.disabled = not permitido
+            btn_favorito_atual.icon = ft.Icons.STAR if favorito else ft.Icons.STAR_BORDER
+            btn_favorito_atual.icon_color = (
+                ft.Colors.AMBER_700 if favorito else ft.Colors.GREY_500
+            )
+            btn_favorito_atual.tooltip = (
+                "Remover esta funcionalidade dos favoritos"
+                if favorito
+                else "Adicionar esta funcionalidade aos favoritos"
+            )
+
+        def alternar_favorito_atual(e=None):
+            destino = aba_atual.get("destino", "Inicio")
+            rota = get_route(destino)
+            if not rota.favorite_allowed:
+                return
+            favorito = user_data.toggle_favorite(destino)
+            atualizar_botao_favorito()
+            page.snack_bar = ft.SnackBar(
+                ft.Text(
+                    "⭐ Funcionalidade adicionada aos favoritos."
+                    if favorito
+                    else "☆ Funcionalidade removida dos favoritos."
+                ),
+                bgcolor=ft.Colors.BLUE_700,
+            )
+            page.snack_bar.open = True
+            page.update()
+
+        btn_favorito_atual = ft.IconButton(
+            icon=ft.Icons.STAR_BORDER,
+            tooltip="Adicionar esta funcionalidade aos favoritos",
+            icon_color=ft.Colors.GREY_500,
+            on_click=alternar_favorito_atual,
+            disabled=True,
+        )
+
         cabecalho = ft.Row([
             ft.Text(APP_TITLE, size=HEADING_FONT_SIZE, weight="bold"),
             txt_perfil,
             ft.Container(expand=True),
+            btn_favorito_atual,
             btn_assistente_ia,
             txt_expiracao_login,
             toggle_switch
@@ -283,10 +411,28 @@ def main(page: ft.Page):
         conteudo_abas = ft.Container(expand=True)
 
         def bloquear():
+            if not bloqueio_navegacao.current:
+                try:
+                    execucao_atual["token"] = user_data.begin_execution(
+                        aba_atual.get("destino", "Inicio")
+                    )
+                except Exception:
+                    execucao_atual["token"] = None
             bloqueio_navegacao.current = True
 
-        def desbloquear():
+        def desbloquear(status_execucao: str = "sucesso", quantidade=None, detalhes=None):
             bloqueio_navegacao.current = False
+            try:
+                user_data.end_execution(
+                    execucao_atual.get("token"),
+                    status=status_execucao,
+                    quantity=quantidade,
+                    details=detalhes,
+                )
+            except Exception:
+                pass
+            finally:
+                execucao_atual["token"] = None
             txt_expiracao_login.value = obter_texto_expiracoes_login()
 
         # =========================================================
@@ -295,6 +441,12 @@ def main(page: ft.Page):
 
         def atualizar_conteudo(opcao: str):
             if bloqueio_navegacao.current:
+                user_data.record(
+                    "navegacao_bloqueada",
+                    destination=opcao,
+                    status="bloqueado",
+                    details={"aba_em_execucao": aba_atual.get("destino")},
+                )
                 page.snack_bar = ft.SnackBar(
                     ft.Text("⚠ Aguarde a finalização do processo atual antes de trocar de aba."),
                     bgcolor=ft.Colors.AMBER
@@ -303,12 +455,8 @@ def main(page: ft.Page):
                 page.update()
                 return
 
-            try:
-                recurso = Recurso(opcao)
-            except ValueError:
-                recurso = None
-
-            if recurso and not tem_permissao(perfil_atual, recurso):
+            if not pode_acessar(opcao):
+                user_data.record("acesso_negado", destination=opcao, status="negado")
                 conteudo_abas.content = acesso_negado()
                 page.snack_bar = ft.SnackBar(
                     ft.Text("🔒 Seu perfil não possui permissão para esta funcionalidade."),
@@ -589,7 +737,7 @@ def main(page: ft.Page):
                         desbloquear
                     )
 
-                case "ADMIN_Sapiens_Divida":
+                case "ADMIN_Sapiens_Divida" | "ADMIN_Sapiens_Divida_Cadastro":
                     if not IS_ADMIN:
                         conteudo_abas.content = acesso_negado()
                         page.snack_bar = ft.SnackBar(
@@ -600,7 +748,67 @@ def main(page: ft.Page):
                         page.update()
                         return
 
-                    conteudo_abas.content = aba_admin_sapiens_divida(
+                    conteudo_abas.content = aba_admin_sapiens_divida_cadastro(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Divida_Varredura":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_divida_varredura_solo(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Divida_Lancamento":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_divida_lancamento_solo(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Divida_Redistribuicao":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_divida_redistribuicao(
                         ft,
                         DEFAULT_FONT_SIZE,
                         HEADING_FONT_SIZE,
@@ -719,7 +927,44 @@ def main(page: ft.Page):
                         ft,
                         HEADING_FONT_SIZE,
                         DEFAULT_FONT_SIZE,
-                        page
+                        page,
+                        navegar=atualizar_conteudo,
+                        perfil_atual=perfil_atual,
+                        pode_acessar=pode_acessar,
+                        user_data=user_data,
+                    )
+
+                case "Home_Favoritos":
+                    conteudo_abas.content = aba_favoritos(
+                        ft,
+                        HEADING_FONT_SIZE,
+                        DEFAULT_FONT_SIZE,
+                        page,
+                        navegar=atualizar_conteudo,
+                        pode_acessar=pode_acessar,
+                        user_data=user_data,
+                    )
+
+                case "Home_Historico":
+                    conteudo_abas.content = aba_historico(
+                        ft,
+                        HEADING_FONT_SIZE,
+                        DEFAULT_FONT_SIZE,
+                        page,
+                        navegar=atualizar_conteudo,
+                        pode_acessar=pode_acessar,
+                        user_data=user_data,
+                    )
+
+                case "Home_Configuracoes":
+                    conteudo_abas.content = aba_configuracoes(
+                        ft,
+                        HEADING_FONT_SIZE,
+                        DEFAULT_FONT_SIZE,
+                        page,
+                        navegar=atualizar_conteudo,
+                        user_data=user_data,
+                        aplicar_tema=lambda tema: aplicar_tema(tema, salvar=False),
                     )
 
                 case "SIOR_Consulta_Cobranca":
@@ -768,6 +1013,8 @@ def main(page: ft.Page):
                     page.snack_bar.open = True
 
             aba_atual["destino"] = opcao
+            user_data.navigate(opcao)
+            atualizar_botao_favorito()
             txt_expiracao_login.value = obter_texto_expiracoes_login()
             page.update()
 
@@ -1077,10 +1324,31 @@ def main(page: ft.Page):
                                 ),
                                 controls=somente_permitidos([
                                     item_menu(
-                                        "Dívida",
+                                        "Cadastramento Sapiens",
                                         ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED,
-                                        "ADMIN_Sapiens_Divida",
-                                        largura=300,
+                                        "ADMIN_Sapiens_Divida_Cadastro",
+                                        largura=330,
+                                        permitido=True
+                                    ),
+                                    item_menu(
+                                        "Varredura solo",
+                                        ft.Icons.MANAGE_SEARCH,
+                                        "ADMIN_Sapiens_Divida_Varredura",
+                                        largura=330,
+                                        permitido=True
+                                    ),
+                                    item_menu(
+                                        "Lançamento de tarefas solo",
+                                        ft.Icons.TASK_ALT,
+                                        "ADMIN_Sapiens_Divida_Lancamento",
+                                        largura=350,
+                                        permitido=True
+                                    ),
+                                    item_menu(
+                                        "Redistribuir Créditos",
+                                        ft.Icons.SWAP_HORIZ,
+                                        "ADMIN_Sapiens_Divida_Redistribuicao",
+                                        largura=350,
                                         permitido=True
                                     ),
                                 ])
@@ -1103,9 +1371,34 @@ def main(page: ft.Page):
             controls=somente_permitidos([
                 item_menu(
                     "Início",
-                    ft.Icons.FACT_CHECK_OUTLINED,
+                    ft.Icons.HOME_OUTLINED,
                     "Inicio",
-                    largura=240
+                    largura=260
+                ),
+                item_menu(
+                    "Favoritos",
+                    ft.Icons.STAR_OUTLINE,
+                    "Home_Favoritos",
+                    largura=260
+                ),
+                submenu_menu(
+                    "Histórico",
+                    ft.Icons.HISTORY,
+                    somente_permitidos([
+                        item_menu(
+                            "Atividades recentes",
+                            ft.Icons.RECEIPT_LONG_OUTLINED,
+                            "Home_Historico",
+                            largura=280
+                        ),
+                        item_menu(
+                            "Configurações",
+                            ft.Icons.SETTINGS_OUTLINED,
+                            "Home_Configuracoes",
+                            largura=280
+                        ),
+                    ]),
+                    largura=260
                 ),
             ])
         )
@@ -1295,7 +1588,13 @@ def main(page: ft.Page):
         # CONTEÚDO INICIAL PADRÃO
         # =========================================================
 
-        atualizar_conteudo("Inicio")
+        rota_inicial = "Inicio"
+        preferencias_abertura = user_data.preferences()
+        if preferencias_abertura.get("abrir_ultima_tela"):
+            candidata = str(preferencias_abertura.get("ultima_tela") or "Inicio")
+            if pode_acessar(candidata):
+                rota_inicial = candidata
+        atualizar_conteudo(rota_inicial)
 
         layout = ft.Column([
             cabecalho,

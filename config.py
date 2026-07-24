@@ -214,3 +214,13 @@ try:
     )
 except Exception:
     GEMINI_MAX_OUTPUT_TOKENS = 4096
+
+
+# ==========================================================
+# DADOS LOCAIS DA HOME / PREFERÊNCIAS / FAVORITOS / HISTÓRICO
+# ==========================================================
+# A pasta principal será criada automaticamente. Caso a raiz de C:\ esteja
+# bloqueada por política corporativa, o módulo usa LOCALAPPDATA como fallback.
+RPA_DATA_DIR = os.getenv("RPA_DATA_DIR", r"C:\RPA_data")
+RPA_HISTORICO_RETENCAO_DIAS = int(os.getenv("RPA_HISTORICO_RETENCAO_DIAS", "90"))
+RPA_HISTORICO_LIMITE_EVENTOS = int(os.getenv("RPA_HISTORICO_LIMITE_EVENTOS", "20000"))

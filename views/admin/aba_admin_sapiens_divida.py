@@ -37,6 +37,16 @@ from requests_data.requisicao_sapiens_divida_varredura import (
     ler_planilha_varredura_solo,
     normalizar_dataframe_processos_varredura,
 )
+from requests_data.requisicao_sapiens_divida_lancamento import (
+    COLUNAS_LOG_LANCAMENTO,
+    COLUNAS_MOLDE_LANCAMENTO,
+    PALAVRA_CONFIRMACAO,
+    confirmacao_dia_atipico_valida,
+    dia_livre_para_lancamento,
+    executar_lancamento_tarefas,
+    ler_e_validar_planilha_lancamento,
+    nome_dia_semana,
+)
 from utils.open_dir_downloads import abrir_pasta_exportacao
 from utils.popups import mostrar_alerta
 
@@ -301,6 +311,90 @@ def exportar_resultado_varredura(
         _ajustar_planilha_excel(writer)
 
 
+def gerar_planilha_molde_lancamento(caminho_saida: str) -> None:
+    os.makedirs(os.path.dirname(caminho_saida) or ".", exist_ok=True)
+    exemplo = pd.DataFrame([{"ID": 123456789}, {"ID": 987654321}], columns=COLUNAS_MOLDE_LANCAMENTO)
+    instrucoes = pd.DataFrame(
+        [
+            {
+                "Campo": "ID",
+                "Obrigatório": "Sim",
+                "Regra": "Identificador numérico positivo do crédito criado no Sapiens Dívida.",
+            },
+            {
+                "Campo": "Duplicidade",
+                "Obrigatório": "-",
+                "Regra": "IDs repetidos são rejeitados antes da execução.",
+            },
+            {
+                "Campo": "Dia de execução",
+                "Obrigatório": "-",
+                "Regra": (
+                    "Terça, quarta e quinta são dias rotineiros. Nos demais dias, "
+                    "o usuário deve confirmar digitando a palavra continuar."
+                ),
+            },
+        ]
+    )
+    with pd.ExcelWriter(caminho_saida, engine="openpyxl") as writer:
+        exemplo.to_excel(writer, sheet_name="Molde Lançamento", index=False)
+        instrucoes.to_excel(writer, sheet_name="Instruções", index=False)
+        _ajustar_planilha_excel(writer)
+
+
+def exportar_resultado_lancamento(
+    caminho_saida: str,
+    resultado: Dict[str, Any],
+    planilha_original: pd.DataFrame,
+    df_validos: pd.DataFrame,
+    df_invalidos: pd.DataFrame,
+) -> None:
+    resumo = pd.DataFrame(
+        [
+            {"Indicador": "Total", "Valor": resultado.get("total", 0)},
+            {"Indicador": "IDs válidos", "Valor": resultado.get("total_validos", 0)},
+            {"Indicador": "Falhas de validação", "Valor": resultado.get("total_invalidos", 0)},
+            {"Indicador": "Tarefas lançadas", "Valor": resultado.get("total_sucessos", 0)},
+            {"Indicador": "Erros", "Valor": resultado.get("total_erros", 0)},
+            {
+                "Indicador": "Não processados por interrupção",
+                "Valor": resultado.get("total_nao_processados", 0),
+            },
+            {
+                "Indicador": "Execução interrompida",
+                "Valor": "Sim" if resultado.get("interrompido") else "Não",
+            },
+            {"Indicador": "Duração", "Valor": resultado.get("duracao", "")},
+            {
+                "Indicador": "Data/Hora da exportação",
+                "Valor": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+            },
+        ]
+    )
+    with pd.ExcelWriter(caminho_saida, engine="openpyxl") as writer:
+        resumo.to_excel(writer, sheet_name="Resumo", index=False)
+        resultado.get("logs", pd.DataFrame(columns=COLUNAS_LOG_LANCAMENTO)).to_excel(
+            writer, sheet_name="Todos os Logs", index=False
+        )
+        resultado.get("sucessos", pd.DataFrame()).to_excel(
+            writer, sheet_name="Sucessos", index=False
+        )
+        resultado.get("erros", pd.DataFrame()).to_excel(
+            writer, sheet_name="Erros", index=False
+        )
+        resultado.get("nao_processados", pd.DataFrame()).to_excel(
+            writer, sheet_name="Não Processados", index=False
+        )
+        _limpar_colunas_tecnicas(df_invalidos).to_excel(
+            writer, sheet_name="Falhas Validação", index=False
+        )
+        _limpar_colunas_tecnicas(df_validos).to_excel(
+            writer, sheet_name="IDs Válidos", index=False
+        )
+        planilha_original.to_excel(writer, sheet_name="Planilha Original", index=False)
+        _ajustar_planilha_excel(writer)
+
+
 def _limpar_colunas_tecnicas(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
@@ -353,6 +447,14 @@ def exportar_resultado_divida(
                 "Indicador": "Falhas na varredura pós-cadastro",
                 "Valor": resultado.get("total_varreduras_erro", 0),
             },
+            {
+                "Indicador": "Tarefas lançadas após o cadastro",
+                "Valor": resultado.get("total_lancamentos_sucesso", 0),
+            },
+            {
+                "Indicador": "Falhas no lançamento pós-cadastro",
+                "Valor": resultado.get("total_lancamentos_erro", 0),
+            },
             {"Indicador": "Erros totais", "Valor": resultado.get("total_erros", 0)},
             {
                 "Indicador": "Não processados por interrupção",
@@ -378,6 +480,18 @@ def exportar_resultado_divida(
         _limpar_colunas_tecnicas(
             resultado.get("nao_processados", pd.DataFrame())
         ).to_excel(writer, sheet_name="Não Processados", index=False)
+        resultado.get("lancamento_logs", pd.DataFrame(columns=COLUNAS_LOG_LANCAMENTO)).to_excel(
+            writer, sheet_name="Logs Lançamento", index=False
+        )
+        resultado.get("lancamento_sucessos", pd.DataFrame()).to_excel(
+            writer, sheet_name="Tarefas Sucesso", index=False
+        )
+        resultado.get("lancamento_erros", pd.DataFrame()).to_excel(
+            writer, sheet_name="Tarefas Erros", index=False
+        )
+        resultado.get("lancamento_nao_processados", pd.DataFrame()).to_excel(
+            writer, sheet_name="Tarefas Não Proc", index=False
+        )
         normalizar_dataframe_processos_varredura(
             resultado.get("varredura_processos", pd.DataFrame())
         ).to_excel(writer, sheet_name="Varredura Processos", index=False)
@@ -467,6 +581,12 @@ def _resultado_cadastro_interrompido_antes_do_nucleo(
         "sucessos": pd.DataFrame(),
         "erros": pd.DataFrame(erros),
         "nao_processados": pd.DataFrame(nao_processados),
+        "lancamento_logs": pd.DataFrame(columns=COLUNAS_LOG_LANCAMENTO),
+        "lancamento_sucessos": pd.DataFrame(),
+        "lancamento_erros": pd.DataFrame(),
+        "lancamento_nao_processados": pd.DataFrame(),
+        "total_lancamentos_sucesso": 0,
+        "total_lancamentos_erro": 0,
         "varredura_logs": pd.DataFrame(),
         "varredura_ids": pd.DataFrame(),
         "varredura_capas": pd.DataFrame(),
@@ -540,7 +660,11 @@ def aba_admin_sapiens_divida(
     page,
     bloquear,
     desbloquear,
+    modo: str = "cadastro",
 ):
+    modo = str(modo or "cadastro").strip().casefold()
+    if modo not in {"cadastro", "varredura", "lancamento"}:
+        modo = "cadastro"
     pasta_base_saida = getattr(config, "PASTA_EXPORT_ADMIN", r"C:\Downloads")
     os.makedirs(pasta_base_saida, exist_ok=True)
 
@@ -557,6 +681,18 @@ def aba_admin_sapiens_divida(
     }
 
     estado_varredura = {
+        "arquivo": None,
+        "originais": pd.DataFrame(),
+        "validos": pd.DataFrame(),
+        "invalidos": pd.DataFrame(),
+        "resultado": None,
+        "caminho_saida": None,
+        "stop_event": None,
+        "refresh_controle": None,
+        "executando": False,
+    }
+
+    estado_lancamento = {
         "arquivo": None,
         "originais": pd.DataFrame(),
         "validos": pd.DataFrame(),
@@ -695,6 +831,8 @@ def aba_admin_sapiens_divida(
     txt_erros = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
     txt_varreduras_ok = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
     txt_varreduras_erro = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_lancamentos_ok = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_lancamentos_erro = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
     txt_velocidade = ft.Text("Calculando...", size=DEFAULT_FONT_SIZE + 1, weight="bold")
     txt_previsao = ft.Text("Calculando...", size=DEFAULT_FONT_SIZE + 1, weight="bold")
     txt_tempo_restante = ft.Text("Calculando...", size=DEFAULT_FONT_SIZE + 1, weight="bold")
@@ -757,6 +895,8 @@ def aba_admin_sapiens_divida(
                         card_indicador("Erros de cadastro", txt_erros, ft.Icons.ERROR_OUTLINE),
                         card_indicador("Varreduras concluídas", txt_varreduras_ok, ft.Icons.MANAGE_SEARCH),
                         card_indicador("Falhas na varredura", txt_varreduras_erro, ft.Icons.WARNING_AMBER_OUTLINED),
+                        card_indicador("Tarefas lançadas", txt_lancamentos_ok, ft.Icons.TASK_ALT),
+                        card_indicador("Falhas no lançamento", txt_lancamentos_erro, ft.Icons.ERROR_OUTLINE),
                     ],
                     wrap=True,
                     spacing=8,
@@ -865,10 +1005,10 @@ def aba_admin_sapiens_divida(
                                 weight="bold",
                             ),
                             ft.Text(
-                                "O módulo Dívida reúne duas rotinas integradas: o cadastro de créditos "
-                                "no Sapiens Dívida e a varredura dos processos correspondentes no "
-                                "Sapiens Administrativo. A varredura é executada automaticamente após "
-                                "cada cadastro concluído e também pode ser iniciada de forma independente.",
+                                "O módulo Dívida reúne três rotinas integradas: o cadastro de créditos "
+                                "no Sapiens Dívida, a varredura dos processos no Sapiens Administrativo e o "
+                                "lançamento da fase 40. A varredura é automática após cada cadastro; "
+                                "varredura e lançamento também podem ser executados de forma independente.",
                                 size=DEFAULT_FONT_SIZE,
                                 selectable=True,
                             ),
@@ -890,7 +1030,8 @@ def aba_admin_sapiens_divida(
                         "Pesquisa o devedor no Sapiens Dívida pelo CPF/CNPJ e somente aceita uma pessoa cujo documento retornado seja exatamente igual ao documento normalizado da planilha.",
                         "Cria o crédito pelo endpoint do Sapiens Dívida e registra IDs, número do crédito, resposta HTTP, duração e mensagem da operação.",
                         "Após um cadastro bem-sucedido, executa automaticamente a varredura do mesmo NUP no Sapiens Administrativo.",
-                        "Uma falha na varredura não altera o cadastro já concluído: cadastro e varredura possuem status e logs independentes.",
+                        "Na confirmação inicial, o usuário pode optar pelo lançamento da tarefa. Quando selecionado, o CréditoID retornado pelo cadastro cria a fase 40 — ANÁLISE PARA INSCRIÇÃO/VALIDAÇÃO.",
+                        "Falhas na varredura ou no lançamento não desfazem o crédito já criado; cada etapa possui status e logs independentes.",
                     ],
                     ft.Icons.ACCOUNT_BALANCE_OUTLINED,
                     ft.Colors.BLUE_700,
@@ -947,7 +1088,22 @@ def aba_admin_sapiens_divida(
                     ft.Colors.INDIGO_700,
                 ),
                 secao(
-                    "5. Token, requisições e tratamentos de falha",
+                    "5. Regras do lançamento de tarefas",
+                    "Criação da fase de análise para créditos recém-cadastrados ou informados em planilha.",
+                    [
+                        "O endpoint utilizado é POST /v1/divida/fase, com especieStatus 40 — ANÁLISE PARA INSCRIÇÃO/VALIDAÇÃO.",
+                        "No fluxo integrado, o CréditoID é capturado diretamente da resposta do cadastro bem-sucedido; não é necessário informá-lo na planilha de cadastro.",
+                        "Na execução solo, a planilha deve conter a coluna ID com identificadores numéricos positivos; IDs vazios, inválidos e duplicados são rejeitados antes da requisição.",
+                        "Terça, quarta e quinta são dias rotineiros e não exigem confirmação adicional.",
+                        "Na segunda, sexta, sábado ou domingo, o lançamento somente é liberado após o usuário digitar exatamente a palavra continuar no diálogo de confirmação.",
+                        "Uma falha de lançamento é registrada separadamente e não reclassifica um crédito já criado como erro de cadastro.",
+                        "A execução solo possui progresso, previsão, parada segura e XLSX com Resumo, Todos os Logs, Sucessos, Erros, Não Processados, Falhas Validação, IDs Válidos e Planilha Original.",
+                    ],
+                    ft.Icons.TASK_ALT,
+                    ft.Colors.DEEP_PURPLE_700,
+                ),
+                secao(
+                    "6. Token, requisições e tratamentos de falha",
                     "Proteções utilizadas para execuções longas e instabilidades do Super Sapiens.",
                     [
                         "Cada requisição utiliza o token mais recente salvo pelo módulo de login.",
@@ -962,7 +1118,7 @@ def aba_admin_sapiens_divida(
                     ft.Colors.ORANGE_800,
                 ),
                 secao(
-                    "6. Parada segura e preservação dos resultados",
+                    "7. Parada segura e preservação dos resultados",
                     "Comportamento dos botões Parar cadastramento e Parar varredura.",
                     [
                         "A parada é cooperativa: não inicia um novo registro e interrompe esperas e retentativas assim que possível.",
@@ -976,10 +1132,10 @@ def aba_admin_sapiens_divida(
                     ft.Colors.RED_700,
                 ),
                 secao(
-                    "7. Arquivos XLSX e rastreabilidade",
+                    "8. Arquivos XLSX e rastreabilidade",
                     "Os resultados são separados em abas para facilitar conferência e auditoria.",
                     [
-                        "Cadastro integrado: Resumo, Todos os Logs, Sucessos, Erros, Não Processados, Varredura Processos, Varredura IDs, Varredura Capas, Varredura Juntadas, Varredura Endereços, Logs Varredura, Falhas Validação, Registros Válidos e Planilha Original.",
+                        "Cadastro integrado: Resumo, Todos os Logs, Sucessos, Erros, Não Processados, Logs Lançamento, Tarefas Sucesso, Tarefas Erros, Tarefas Não Proc, Varredura Processos, Varredura IDs, Varredura Capas, Varredura Juntadas, Varredura Endereços, Logs Varredura, Falhas Validação, Registros Válidos e Planilha Original.",
                         "Varredura solo: Resumo, Processos, IDs Processos, Capas, Juntadas, Endereços, Todos os Logs, NUPs Válidos, Falhas Validação e Planilha Original.",
                         "Os cabeçalhos são formatados, as planilhas recebem autofiltro, congelamento da primeira linha e ajuste automático de largura.",
                         "Os logs exibidos na tela são limitados aos eventos recentes para preservar o desempenho; o XLSX mantém o histórico completo produzido pela execução.",
@@ -996,7 +1152,7 @@ def aba_admin_sapiens_divida(
             [
                 ft.Icon(ft.Icons.INFO_OUTLINE, color=ft.Colors.INDIGO_700),
                 ft.Text(
-                    "Entenda mais — Cadastro e Varredura Sapiens",
+                    "Entenda mais — Cadastro, Varredura e Lançamento Sapiens",
                     size=DEFAULT_FONT_SIZE + 4,
                     weight="bold",
                 ),
@@ -1060,6 +1216,8 @@ def aba_admin_sapiens_divida(
             txt_erros.value = str(dados.get("erros") or 0)
             txt_varreduras_ok.value = str(dados.get("varreduras_sucesso") or 0)
             txt_varreduras_erro.value = str(dados.get("varreduras_erro") or 0)
+            txt_lancamentos_ok.value = str(dados.get("lancamentos_sucesso") or 0)
+            txt_lancamentos_erro.value = str(dados.get("lancamentos_erro") or 0)
             txt_velocidade.value = str(dados.get("velocidade_media") or "Calculando...")
             txt_previsao.value = str(dados.get("previsao_termino") or "Calculando...")
             txt_tempo_restante.value = str(dados.get("tempo_restante") or "Calculando...")
@@ -1260,7 +1418,12 @@ def aba_admin_sapiens_divida(
             encerrar_navegadores_super_sapiens(log=adicionar_log)
             page.update()
 
-    def executar_confirmado(df_validos: pd.DataFrame, df_invalidos: pd.DataFrame):
+    def executar_confirmado(
+        df_validos: pd.DataFrame,
+        df_invalidos: pd.DataFrame,
+        executar_lancamento: bool = False,
+        confirmacao_dia_atipico: bool = False,
+    ):
         if estado_varredura["executando"]:
             mostrar_alerta(
                 ft,
@@ -1328,6 +1491,8 @@ def aba_admin_sapiens_divida(
                     progresso=atualizar_progresso,
                     executar_varredura_automatica=True,
                     incluir_enderecos_varredura=bool(chk_enderecos_automatico.value),
+                    executar_lancamento_automatico=bool(executar_lancamento),
+                    confirmacao_dia_atipico_lancamento=bool(confirmacao_dia_atipico),
                 )
                 estado["resultado"] = resultado
 
@@ -1362,6 +1527,8 @@ def aba_admin_sapiens_divida(
                     + f"Erros: {resultado.get('total_erros', 0)} | "
                     + f"Varreduras concluídas: {resultado.get('total_varreduras_sucesso', 0)} | "
                     + f"Falhas de varredura: {resultado.get('total_varreduras_erro', 0)} | "
+                    + f"Tarefas lançadas: {resultado.get('total_lancamentos_sucesso', 0)} | "
+                    + f"Falhas de lançamento: {resultado.get('total_lancamentos_erro', 0)} | "
                     + f"Não processados: {resultado.get('total_nao_processados', 0)} | "
                     + f"Duração: {resultado.get('duracao', '')}."
                 )
@@ -1375,6 +1542,8 @@ def aba_admin_sapiens_divida(
                         f"Erros de cadastro/validação: {resultado.get('total_erros', 0)}\n"
                         f"Varreduras administrativas concluídas: {resultado.get('total_varreduras_sucesso', 0)}\n"
                         f"Falhas na varredura pós-cadastro: {resultado.get('total_varreduras_erro', 0)}\n"
+                        f"Tarefas lançadas: {resultado.get('total_lancamentos_sucesso', 0)}\n"
+                        f"Falhas no lançamento: {resultado.get('total_lancamentos_erro', 0)}\n"
                         f"Não processados: {resultado.get('total_nao_processados', 0)}\n"
                         f"Duração: {resultado.get('duracao', '')}\n\n"
                         f"Todos os logs foram salvos em:\n{caminho_xlsx}"
@@ -1484,12 +1653,11 @@ def aba_admin_sapiens_divida(
 
     def abrir_confirmacao(e=None):
         try:
-            if estado_varredura["executando"]:
-                raise ValueError("A varredura solo está em execução.")
+            if estado_varredura["executando"] or estado_lancamento["executando"]:
+                raise ValueError("Existe outra automação deste módulo em execução.")
             if not estado.get("arquivo"):
                 raise ValueError("Selecione uma planilha antes de iniciar.")
 
-            # Revalidação obrigatória imediatamente antes da execução.
             dados = ler_e_validar_planilha_divida(estado["arquivo"])
             estado["originais"] = dados["originais"]
             estado["validos"] = dados["validos"]
@@ -1502,6 +1670,55 @@ def aba_admin_sapiens_divida(
                 )
 
             dialogo = ft.AlertDialog(modal=True)
+            dia_livre = dia_livre_para_lancamento()
+            chk_lancamento = ft.Checkbox(
+                label="Também lançar a tarefa do crédito após cada cadastro bem-sucedido",
+                value=False,
+            )
+            txt_confirmacao = ft.TextField(
+                label=f"Digite {PALAVRA_CONFIRMACAO} para autorizar o lançamento hoje",
+                visible=False,
+                width=420,
+            )
+            aviso_dia = ft.Container(
+                visible=False,
+                padding=10,
+                border_radius=8,
+                bgcolor=ft.Colors.with_opacity(0.10, ft.Colors.AMBER),
+                border=ft.border.all(1, ft.Colors.AMBER_500),
+                content=ft.Row(
+                    [
+                        ft.Icon(ft.Icons.WARNING_AMBER_OUTLINED, color=ft.Colors.AMBER_800),
+                        ft.Text(
+                            (
+                                f"Hoje é {nome_dia_semana()}. Terça, quarta e quinta são os dias "
+                                f"rotineiros para lançamento de tarefas. Para prosseguir hoje, "
+                                f"digite '{PALAVRA_CONFIRMACAO}' no campo abaixo."
+                            ),
+                            size=DEFAULT_FONT_SIZE,
+                            color=ft.Colors.AMBER_900,
+                        ),
+                    ],
+                    spacing=8,
+                ),
+            )
+
+            btn_confirmar = ft.ElevatedButton(
+                "Confirmar e iniciar",
+                icon=ft.Icons.PLAY_ARROW,
+                bgcolor=ft.Colors.GREEN_700,
+                color=ft.Colors.WHITE,
+            )
+
+            def atualizar_regra_lancamento(ev=None):
+                selecionado = bool(chk_lancamento.value)
+                exige_palavra = selecionado and not dia_livre
+                aviso_dia.visible = exige_palavra
+                txt_confirmacao.visible = exige_palavra
+                btn_confirmar.disabled = bool(
+                    exige_palavra and not confirmacao_dia_atipico_valida(txt_confirmacao.value)
+                )
+                page.update()
 
             def cancelar(ev=None):
                 try:
@@ -1511,21 +1728,45 @@ def aba_admin_sapiens_divida(
                     page.update()
 
             def confirmar(ev=None):
+                executar_lancamento = bool(chk_lancamento.value)
+                confirmacao_atipica = bool(
+                    dia_livre
+                    or not executar_lancamento
+                    or confirmacao_dia_atipico_valida(txt_confirmacao.value)
+                )
+                if executar_lancamento and not confirmacao_atipica:
+                    mostrar_alerta(
+                        ft,
+                        page,
+                        "Confirmação necessária",
+                        f"Digite a palavra {PALAVRA_CONFIRMACAO} para autorizar o lançamento hoje.",
+                        tipo="warning",
+                    )
+                    return
                 try:
                     page.close(dialogo)
                 except Exception:
                     dialogo.open = False
                     page.update()
-                executar_confirmado(dados["validos"].copy(), dados["invalidos"].copy())
+                executar_confirmado(
+                    dados["validos"].copy(),
+                    dados["invalidos"].copy(),
+                    executar_lancamento=executar_lancamento,
+                    confirmacao_dia_atipico=confirmacao_atipica,
+                )
+
+            chk_lancamento.on_change = atualizar_regra_lancamento
+            txt_confirmacao.on_change = atualizar_regra_lancamento
+            btn_confirmar.on_click = confirmar
 
             dialogo.title = ft.Text("Confirmar cadastro no Sapiens Dívida")
             dialogo.content = ft.Container(
-                width=620,
+                width=680,
                 content=ft.Column(
                     [
                         ft.Text(
                             "A automação consultará o CPF/CNPJ, criará o crédito e, após cada sucesso, "
-                            "executará imediatamente a varredura do mesmo NUP no Sapiens Administrativo.",
+                            "executará a varredura do mesmo NUP no Sapiens Administrativo.",
                             size=DEFAULT_FONT_SIZE,
                         ),
                         ft.Text(
@@ -1540,29 +1781,35 @@ def aba_admin_sapiens_divida(
                             selectable=True,
                         ),
                         ft.Divider(),
+                        chk_lancamento,
+                        ft.Text(
+                            "Quando selecionado, o CréditoID retornado pelo cadastro é usado para criar "
+                            "a fase de espécie 40 — ANÁLISE PARA INSCRIÇÃO/VALIDAÇÃO.",
+                            size=DEFAULT_FONT_SIZE,
+                            italic=True,
+                        ),
+                        aviso_dia,
+                        txt_confirmacao,
+                        ft.Divider(),
                         ft.Text(
                             "O botão Parar cadastramento interrompe o fluxo de forma cooperativa: "
-                            "a requisição já iniciada termina e nenhum novo cadastro ou nova etapa de "
-                            "varredura é iniciado.",
+                            "a requisição já iniciada termina e nenhuma nova etapa é iniciada. "
+                            "O XLSX parcial é gerado com tudo o que foi processado.",
                             size=DEFAULT_FONT_SIZE,
                             color=ft.Colors.AMBER_800,
                         ),
                     ],
                     spacing=10,
                     tight=True,
+                    scroll=ft.ScrollMode.AUTO,
                 ),
             )
             dialogo.actions = [
                 ft.TextButton("Cancelar", on_click=cancelar),
-                ft.ElevatedButton(
-                    "Confirmar e iniciar",
-                    icon=ft.Icons.PLAY_ARROW,
-                    bgcolor=ft.Colors.GREEN_700,
-                    color=ft.Colors.WHITE,
-                    on_click=confirmar,
-                ),
+                btn_confirmar,
             ]
             dialogo.actions_alignment = ft.MainAxisAlignment.END
+            atualizar_regra_lancamento()
             try:
                 page.open(dialogo)
             except Exception:
@@ -2296,14 +2543,822 @@ def aba_admin_sapiens_divida(
     btn_limpar_varredura.on_click = limpar_varredura
 
     # ======================================================
-    # RETORNO
+    # RETORNO POR ROTA
     # ======================================================
+    cabecalho_cadastro = ft.Row(
+        [
+            ft.Text(
+                "Admin > Sapiens > Cadastro Sapiens > Cadastramento Sapiens",
+                size=10,
+                weight="bold",
+            )
+        ],
+        alignment=ft.MainAxisAlignment.CENTER,
+    )
+    bloco_cadastro = ft.Container(
+        content=ft.Column(
+            [
+                ft.Text(
+                    "⚖️ Cadastro no Sapiens Dívida",
+                    size=HEADING_FONT_SIZE,
+                    weight="bold",
+                ),
+                ft.Row(
+                    controls=[btn_entenda_mais],
+                    wrap=True,
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Text(
+                    "Carregue a planilha molde para validar os dados, localizar o devedor pelo CPF/CNPJ "
+                    "e cadastrar os créditos no Sapiens Dívida. Depois de cada cadastro bem-sucedido, "
+                    "o NUP é varrido no Sapiens Administrativo. Na confirmação, também é possível optar "
+                    "pelo lançamento da tarefa usando o CréditoID retornado pelo cadastro.",
+                    size=DEFAULT_FONT_SIZE,
+                ),
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(ft.Icons.INFO_OUTLINE, color=ft.Colors.BLUE_700),
+                            ft.Text(
+                                "A varredura administrativa é automática após o sucesso. O lançamento da "
+                                "tarefa é opcional e cria a fase 40 — ANÁLISE PARA INSCRIÇÃO/VALIDAÇÃO.",
+                                size=DEFAULT_FONT_SIZE,
+                                italic=True,
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                    padding=10,
+                    border_radius=8,
+                    bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.BLUE),
+                    border=ft.border.all(1, ft.Colors.BLUE_200),
+                ),
+                ft.Row(
+                    [
+                        btn_molde,
+                        btn_selecionar,
+                        btn_executar,
+                        btn_parar,
+                        btn_abrir_resultado,
+                        btn_limpar,
+                    ],
+                    wrap=True,
+                    spacing=8,
+                    run_spacing=8,
+                ),
+                chk_enderecos_automatico,
+                txt_arquivo,
+                txt_saida,
+                txt_resumo_planilha,
+            ],
+            spacing=10,
+        ),
+        padding=15,
+        border_radius=10,
+        border=ft.border.all(1, ft.Colors.GREY_500),
+        bgcolor=ft.Colors.with_opacity(0.04, ft.Colors.ON_SURFACE),
+    )
+    logs_cadastro = ft.ExpansionTile(
+        title=ft.Text(
+            "Logs principais da execução",
+            size=DEFAULT_FONT_SIZE + 1,
+            weight="bold",
+        ),
+        subtitle=ft.Text(
+            "A lista é limitada aos eventos recentes para preservar o desempenho da interface.",
+            size=DEFAULT_FONT_SIZE,
+        ),
+        controls=[ft.Container(content=log_execucao, padding=10)],
+    )
+
+    cabecalho_varredura = ft.Row(
+        [
+            ft.Text(
+                "Admin > Sapiens > Cadastro Sapiens > Varredura solo",
+                size=10,
+                weight="bold",
+            )
+        ],
+        alignment=ft.MainAxisAlignment.CENTER,
+    )
+    logs_varredura_tile = ft.ExpansionTile(
+        title=ft.Text(
+            "Logs da varredura solo",
+            size=DEFAULT_FONT_SIZE + 1,
+            weight="bold",
+        ),
+        subtitle=ft.Text(
+            "Eventos recentes da execução independente no Sapiens Administrativo.",
+            size=DEFAULT_FONT_SIZE,
+        ),
+        controls=[ft.Container(content=log_varredura, padding=10)],
+    )
+
+    if modo == "varredura":
+        controles_retorno = [
+            cabecalho_varredura,
+            ft.Divider(),
+            container_varredura_solo,
+            container_preview_varredura,
+            painel_varredura,
+            logs_varredura_tile,
+        ]
+    else:
+        controles_retorno = [
+            cabecalho_cadastro,
+            ft.Divider(),
+            bloco_cadastro,
+            container_preview,
+            painel_progresso,
+            logs_cadastro,
+        ]
+
+    return ft.Column(
+        controls=controles_retorno,
+        expand=True,
+        spacing=10,
+        scroll=ft.ScrollMode.AUTO,
+    )
+
+
+def aba_admin_sapiens_divida_cadastro(
+    ft,
+    DEFAULT_FONT_SIZE,
+    HEADING_FONT_SIZE,
+    page,
+    bloquear,
+    desbloquear,
+):
+    return aba_admin_sapiens_divida(
+        ft,
+        DEFAULT_FONT_SIZE,
+        HEADING_FONT_SIZE,
+        page,
+        bloquear,
+        desbloquear,
+        modo="cadastro",
+    )
+
+
+def aba_admin_sapiens_divida_varredura_solo(
+    ft,
+    DEFAULT_FONT_SIZE,
+    HEADING_FONT_SIZE,
+    page,
+    bloquear,
+    desbloquear,
+):
+    return aba_admin_sapiens_divida(
+        ft,
+        DEFAULT_FONT_SIZE,
+        HEADING_FONT_SIZE,
+        page,
+        bloquear,
+        desbloquear,
+        modo="varredura",
+    )
+
+
+def aba_admin_sapiens_divida_lancamento_solo(
+    ft,
+    DEFAULT_FONT_SIZE,
+    HEADING_FONT_SIZE,
+    page,
+    bloquear,
+    desbloquear,
+):
+    pasta_base_saida = getattr(config, "PASTA_EXPORT_ADMIN", r"C:\Downloads")
+    os.makedirs(pasta_base_saida, exist_ok=True)
+
+    estado = {
+        "arquivo": None,
+        "originais": pd.DataFrame(),
+        "validos": pd.DataFrame(),
+        "invalidos": pd.DataFrame(),
+        "resultado": None,
+        "caminho_saida": None,
+        "stop_event": None,
+        "refresh_controle": None,
+        "executando": False,
+    }
+    eventos = deque(maxlen=150)
+    lock_eventos = threading.RLock()
+
+    txt_arquivo = ft.Text(
+        "Nenhuma planilha de IDs selecionada.",
+        size=DEFAULT_FONT_SIZE,
+        color=ft.Colors.GREY_600,
+        selectable=True,
+    )
+    txt_resumo = ft.Text("", size=DEFAULT_FONT_SIZE, weight="bold", visible=False)
+    txt_saida = ft.Text(
+        f"📁 Saída padrão: {pasta_base_saida}",
+        size=DEFAULT_FONT_SIZE,
+        color=ft.Colors.GREY_600,
+        selectable=True,
+    )
+
+    btn_molde = ft.ElevatedButton("Gerar planilha molde", icon=ft.Icons.DOWNLOAD)
+    btn_selecionar = ft.ElevatedButton("Selecionar planilha", icon=ft.Icons.UPLOAD_FILE)
+    btn_executar = ft.ElevatedButton(
+        "Iniciar lançamento de tarefas",
+        icon=ft.Icons.PLAY_ARROW,
+        bgcolor=ft.Colors.DEEP_PURPLE_700,
+        color=ft.Colors.WHITE,
+        disabled=True,
+    )
+    btn_parar = ft.ElevatedButton(
+        "Parar lançamento",
+        icon=ft.Icons.STOP_CIRCLE_OUTLINED,
+        bgcolor=ft.Colors.RED_700,
+        color=ft.Colors.WHITE,
+        visible=False,
+        disabled=True,
+    )
+    btn_abrir = ft.ElevatedButton(
+        "Abrir XLSX gerado",
+        icon=ft.Icons.TABLE_VIEW,
+        visible=False,
+    )
+    btn_limpar = ft.ElevatedButton("Limpar", icon=ft.Icons.CLEANING_SERVICES)
+
+    tabela = ft.DataTable(
+        columns=[
+            ft.DataColumn(ft.Text("Linha", size=DEFAULT_FONT_SIZE)),
+            ft.DataColumn(ft.Text("CréditoID", size=DEFAULT_FONT_SIZE)),
+            ft.DataColumn(ft.Text("Validação", size=DEFAULT_FONT_SIZE)),
+        ],
+        rows=[],
+        visible=False,
+        data_text_style=ft.TextStyle(size=DEFAULT_FONT_SIZE),
+    )
+    container_preview = ft.Container(
+        content=ft.Row([tabela], scroll=ft.ScrollMode.AUTO),
+        height=250,
+        padding=10,
+        border_radius=10,
+        border=ft.border.all(1, ft.Colors.GREY_500),
+        bgcolor=ft.Colors.with_opacity(0.04, ft.Colors.ON_SURFACE),
+        visible=False,
+    )
+
+    txt_percentual = ft.Text("0,0%", size=20, weight="bold", color=ft.Colors.DEEP_PURPLE_700)
+    barra = ft.ProgressBar(value=0, expand=True)
+    txt_status = ft.Text(
+        "Aguardando o início.",
+        size=DEFAULT_FONT_SIZE,
+        color=ft.Colors.DEEP_PURPLE_700,
+        weight="bold",
+    )
+    txt_processados = ft.Text("0 / 0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_restantes = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_sucessos = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_erros = ft.Text("0", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_velocidade = ft.Text("Calculando...", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_previsao = ft.Text("Calculando...", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_restante_tempo = ft.Text("Calculando...", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+    txt_decorrido = ft.Text("00:00:00", size=DEFAULT_FONT_SIZE + 1, weight="bold")
+
+    def card(titulo, controle, icone):
+        return ft.Container(
+            content=ft.Row(
+                [
+                    ft.Icon(icone, size=22, color=ft.Colors.DEEP_PURPLE_700),
+                    ft.Column(
+                        [
+                            ft.Text(titulo, size=max(DEFAULT_FONT_SIZE - 1, 10), color=ft.Colors.GREY_600),
+                            controle,
+                        ],
+                        spacing=1,
+                    ),
+                ],
+                spacing=8,
+            ),
+            width=220,
+            padding=10,
+            border_radius=8,
+            border=ft.border.all(1, ft.Colors.GREY_400),
+            bgcolor=ft.Colors.with_opacity(0.03, ft.Colors.ON_SURFACE),
+        )
+
+    painel = ft.Container(
+        visible=False,
+        content=ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Row(
+                            [
+                                ft.Icon(ft.Icons.TASK_ALT, color=ft.Colors.DEEP_PURPLE_700),
+                                ft.Text(
+                                    "Lançamento de tarefas no Sapiens Dívida",
+                                    size=DEFAULT_FONT_SIZE + 2,
+                                    weight="bold",
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        txt_percentual,
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                txt_status,
+                ft.Row([barra]),
+                ft.Row(
+                    [
+                        card("Processados", txt_processados, ft.Icons.CHECKLIST),
+                        card("Restantes", txt_restantes, ft.Icons.PENDING_ACTIONS),
+                        card("Tarefas lançadas", txt_sucessos, ft.Icons.TASK_ALT),
+                        card("Erros", txt_erros, ft.Icons.ERROR_OUTLINE),
+                    ],
+                    wrap=True,
+                    spacing=8,
+                    run_spacing=8,
+                ),
+                ft.Row(
+                    [
+                        card("Velocidade média", txt_velocidade, ft.Icons.SPEED),
+                        card("Previsão de término", txt_previsao, ft.Icons.EVENT_AVAILABLE),
+                        card("Tempo restante", txt_restante_tempo, ft.Icons.HOURGLASS_BOTTOM),
+                        card("Tempo decorrido", txt_decorrido, ft.Icons.TIMER_OUTLINED),
+                    ],
+                    wrap=True,
+                    spacing=8,
+                    run_spacing=8,
+                ),
+            ],
+            spacing=10,
+        ),
+        padding=14,
+        border_radius=10,
+        border=ft.border.all(1, ft.Colors.DEEP_PURPLE_300),
+        bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.DEEP_PURPLE),
+    )
+
+    log_execucao = ft.TextField(
+        label="📝 Eventos relevantes",
+        multiline=True,
+        read_only=True,
+        min_lines=10,
+        max_lines=10,
+        text_style=ft.TextStyle(size=DEFAULT_FONT_SIZE),
+        label_style=ft.TextStyle(size=DEFAULT_FONT_SIZE),
+    )
+    file_picker = ft.FilePicker()
+    page.overlay.append(file_picker)
+
+    def adicionar_log(mensagem: str):
+        texto = str(mensagem or "").strip()
+        if not texto:
+            return
+        with lock_eventos:
+            eventos.append(f"[{datetime.now().strftime('%H:%M:%S')}] {texto}")
+            log_execucao.value = "\n".join(eventos)
+        try:
+            page.update()
+        except Exception:
+            pass
+
+    def atualizar_progresso(dados: Dict[str, Any]):
+        try:
+            total = int(dados.get("total") or 0)
+            processados = int(dados.get("processados") or 0)
+            percentual = float(dados.get("percentual") or 0)
+            painel.visible = True
+            txt_percentual.value = f"{percentual:.1f}%".replace(".", ",")
+            barra.value = min(max(percentual / 100, 0), 1)
+            txt_status.value = str(dados.get("status") or "Processando...")
+            txt_processados.value = f"{processados} / {total}"
+            txt_restantes.value = str(dados.get("restantes") or 0)
+            txt_sucessos.value = str(dados.get("sucessos") or 0)
+            txt_erros.value = str(dados.get("erros") or 0)
+            txt_velocidade.value = str(dados.get("velocidade_media") or "Calculando...")
+            txt_previsao.value = str(dados.get("previsao_termino") or "Calculando...")
+            txt_restante_tempo.value = str(dados.get("tempo_restante") or "Calculando...")
+            txt_decorrido.value = str(dados.get("tempo_decorrido") or "00:00:00")
+            page.update()
+        except Exception:
+            pass
+
+    def atualizar_preview():
+        tabela.rows.clear()
+        itens = []
+        for _, row in estado["validos"].head(6).iterrows():
+            itens.append((row.to_dict(), "✅ Válido"))
+        for _, row in estado["invalidos"].head(max(0, 8 - len(itens))).iterrows():
+            itens.append((row.to_dict(), "❌ " + str(row.get("ErrosValidacao", "Inválido"))[:100]))
+        for row, status in itens:
+            tabela.rows.append(
+                ft.DataRow(
+                    cells=[
+                        ft.DataCell(ft.Text(str(row.get("LinhaExcel", "")), size=DEFAULT_FONT_SIZE)),
+                        ft.DataCell(ft.Text(str(row.get("CreditoID", row.get("ID", ""))), size=DEFAULT_FONT_SIZE)),
+                        ft.DataCell(ft.Text(status, size=DEFAULT_FONT_SIZE)),
+                    ]
+                )
+            )
+        tabela.visible = bool(itens)
+        container_preview.visible = bool(itens)
+        txt_resumo.value = (
+            f"IDs válidos: {len(estado['validos'])} | "
+            f"Falhas de validação: {len(estado['invalidos'])}"
+        )
+        txt_resumo.visible = True
+        btn_executar.disabled = estado["validos"].empty
+        page.update()
+
+    def on_file_picked(e):
+        if not e.files:
+            return
+        try:
+            caminho = e.files[0].path
+            dados = ler_e_validar_planilha_lancamento(caminho)
+            estado["arquivo"] = caminho
+            estado["originais"] = dados["originais"]
+            estado["validos"] = dados["validos"]
+            estado["invalidos"] = dados["invalidos"]
+            txt_arquivo.value = f"📄 {caminho}"
+            atualizar_preview()
+        except Exception as ex:
+            mostrar_alerta(ft, page, "Planilha inválida", str(ex), tipo="error")
+
+    def baixar_molde(e=None):
+        ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        caminho = os.path.join(pasta_base_saida, f"Molde_Lancamento_Tarefas_{ts}.xlsx")
+        gerar_planilha_molde_lancamento(caminho)
+        mostrar_alerta(ft, page, "Molde gerado", f"Arquivo criado em:\n{caminho}", tipo="success")
+        try:
+            os.startfile(caminho)
+        except Exception:
+            pass
+
+    def selecionar_planilha(e=None):
+        file_picker.pick_files(
+            dialog_title="Selecionar planilha com os IDs dos créditos",
+            allowed_extensions=["xlsx", "xls"],
+            allow_multiple=False,
+        )
+
+    def limpar(e=None):
+        if estado["executando"]:
+            return
+        estado.update(
+            {
+                "arquivo": None,
+                "originais": pd.DataFrame(),
+                "validos": pd.DataFrame(),
+                "invalidos": pd.DataFrame(),
+                "resultado": None,
+                "caminho_saida": None,
+            }
+        )
+        txt_arquivo.value = "Nenhuma planilha de IDs selecionada."
+        txt_resumo.visible = False
+        tabela.rows.clear()
+        tabela.visible = False
+        container_preview.visible = False
+        painel.visible = False
+        btn_executar.disabled = True
+        btn_abrir.visible = False
+        with lock_eventos:
+            eventos.clear()
+            log_execucao.value = ""
+        page.update()
+
+    def abrir_resultado(e=None):
+        caminho = estado.get("caminho_saida")
+        if not caminho or not os.path.exists(caminho):
+            mostrar_alerta(ft, page, "Arquivo indisponível", "Nenhum XLSX foi gerado.", tipo="warning")
+            return
+        try:
+            os.startfile(caminho)
+        except Exception:
+            abrir_pasta_exportacao(os.path.dirname(caminho))
+
+    def parar(e=None):
+        if not estado["executando"]:
+            return
+        if estado.get("stop_event"):
+            estado["stop_event"].set()
+        btn_parar.disabled = True
+        btn_parar.text = "Parando..."
+        adicionar_log("🛑 Parada solicitada. Encerrando o navegador e preservando os resultados parciais...")
+        encerrar_navegadores_super_sapiens(log=adicionar_log)
+        page.update()
+
+    def resultado_interrompido_antes_nucleo(df_validos, df_invalidos):
+        agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        logs = []
+        erros = []
+        nao_processados = []
+        for _, row in df_invalidos.iterrows():
+            r = row.to_dict()
+            msg = r.get("ErrosValidacao", "Registro inválido.")
+            logs.append(
+                {
+                    "DataHora": agora,
+                    "LinhaExcel": r.get("LinhaExcel", ""),
+                    "Ordem": r.get("Ordem", ""),
+                    "CreditoID": r.get("CreditoID", r.get("ID", "")),
+                    "OrigemExecucao": "SOLO",
+                    "Status": "ERRO_VALIDACAO",
+                    "Etapa": "VALIDACAO_PLANILHA",
+                    "Mensagem": msg,
+                }
+            )
+            erros.append(dict(r, Status="ERRO_VALIDACAO", Mensagem=msg))
+        for _, row in df_validos.iterrows():
+            r = row.to_dict()
+            msg = "ID não processado porque a execução foi interrompida antes do início do núcleo."
+            logs.append(
+                {
+                    "DataHora": agora,
+                    "LinhaExcel": r.get("LinhaExcel", ""),
+                    "Ordem": r.get("Ordem", ""),
+                    "CreditoID": r.get("CreditoID", r.get("ID", "")),
+                    "OrigemExecucao": "SOLO",
+                    "Status": "NAO_PROCESSADO",
+                    "Etapa": "INTERRUPCAO_USUARIO",
+                    "Mensagem": msg,
+                }
+            )
+            nao_processados.append(dict(r, Status="NAO_PROCESSADO", Mensagem=msg))
+        df_logs = pd.DataFrame(logs)
+        for coluna in COLUNAS_LOG_LANCAMENTO:
+            if coluna not in df_logs.columns:
+                df_logs[coluna] = ""
+        return {
+            "logs": df_logs[COLUNAS_LOG_LANCAMENTO],
+            "sucessos": pd.DataFrame(),
+            "erros": pd.DataFrame(erros),
+            "nao_processados": pd.DataFrame(nao_processados),
+            "interrompido": True,
+            "total": len(df_validos) + len(df_invalidos),
+            "total_validos": len(df_validos),
+            "total_invalidos": len(df_invalidos),
+            "total_sucessos": 0,
+            "total_erros": len(df_invalidos),
+            "total_nao_processados": len(df_validos),
+            "duracao": "00:00:00",
+        }
+
+    def executar_confirmado(confirmacao_dia_atipico: bool):
+        if estado["executando"]:
+            return
+        df_validos = estado["validos"].copy()
+        df_invalidos = estado["invalidos"].copy()
+        estado["executando"] = True
+        estado["stop_event"] = threading.Event()
+        estado["resultado"] = None
+        bloquear()
+        btn_executar.disabled = True
+        btn_selecionar.disabled = True
+        btn_molde.disabled = True
+        btn_limpar.disabled = True
+        btn_parar.visible = True
+        btn_parar.disabled = False
+        btn_abrir.visible = False
+        painel.visible = True
+        page.update()
+
+        def task():
+            resultado = None
+            try:
+                adicionar_log("🔐 Obtendo token do Super Sapiens...")
+                token = obter_token()
+                if estado["stop_event"].is_set():
+                    raise RuntimeError("Execução interrompida durante o login.")
+                estado["refresh_controle"] = refresh_token_periodicamente(
+                    intervalo_refresh_min=40,
+                    intervalo_ping_min=5,
+                    log=adicionar_log,
+                )
+                resultado = executar_lancamento_tarefas(
+                    creditos=df_validos,
+                    df_invalidos=df_invalidos,
+                    token=token,
+                    stop_event=estado["stop_event"],
+                    log=adicionar_log,
+                    progresso=atualizar_progresso,
+                    origem_execucao="SOLO",
+                    confirmacao_dia_atipico=confirmacao_dia_atipico,
+                )
+                estado["resultado"] = resultado
+            except Exception as ex:
+                if estado["stop_event"].is_set():
+                    adicionar_log("🛑 Execução interrompida durante a preparação/login.")
+                    resultado = resultado_interrompido_antes_nucleo(df_validos, df_invalidos)
+                    estado["resultado"] = resultado
+                else:
+                    adicionar_log(f"❌ Erro geral: {ex}")
+                    adicionar_log(traceback.format_exc())
+                    mostrar_alerta(ft, page, "Erro no lançamento de tarefas", str(ex), tipo="error")
+            finally:
+                try:
+                    parar_refresh_token_periodico(estado.get("refresh_controle"))
+                except Exception:
+                    pass
+                if estado["stop_event"].is_set():
+                    encerrar_navegadores_super_sapiens(log=adicionar_log)
+
+                resultado = estado.get("resultado")
+                if resultado:
+                    try:
+                        ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                        pasta = os.path.join(pasta_base_saida, f"Lancamento_Tarefas_Sapiens_{ts}")
+                        os.makedirs(pasta, exist_ok=True)
+                        caminho = os.path.join(pasta, f"logs_lancamento_tarefas_{ts}.xlsx")
+                        exportar_resultado_lancamento(
+                            caminho,
+                            resultado,
+                            estado["originais"],
+                            df_validos,
+                            df_invalidos,
+                        )
+                        estado["caminho_saida"] = caminho
+                        btn_abrir.visible = True
+                        adicionar_log(f"💾 XLSX gerado em: {caminho}")
+                        mostrar_alerta(
+                            ft,
+                            page,
+                            "Lançamento interrompido" if resultado.get("interrompido") else "Lançamento finalizado",
+                            (
+                                f"Tarefas lançadas: {resultado.get('total_sucessos', 0)}\n"
+                                f"Erros: {resultado.get('total_erros', 0)}\n"
+                                f"Não processados: {resultado.get('total_nao_processados', 0)}\n"
+                                f"Duração: {resultado.get('duracao', '')}\n\n"
+                                f"Arquivo: {caminho}"
+                            ),
+                            tipo=(
+                                "warning"
+                                if resultado.get("interrompido") or resultado.get("total_erros", 0) > 0
+                                else "success"
+                            ),
+                        )
+                    except Exception as ex_export:
+                        adicionar_log(f"❌ Falha ao exportar XLSX: {ex_export}")
+
+                estado["executando"] = False
+                estado["refresh_controle"] = None
+                btn_executar.disabled = estado["validos"].empty
+                btn_selecionar.disabled = False
+                btn_molde.disabled = False
+                btn_limpar.disabled = False
+                btn_parar.visible = False
+                btn_parar.disabled = True
+                btn_parar.text = "Parar lançamento"
+                desbloquear()
+                page.update()
+
+        threading.Thread(target=task, daemon=True).start()
+
+    def abrir_confirmacao(e=None):
+        try:
+            if not estado.get("arquivo"):
+                raise ValueError("Selecione uma planilha antes de iniciar.")
+            dados = ler_e_validar_planilha_lancamento(estado["arquivo"])
+            estado["originais"] = dados["originais"]
+            estado["validos"] = dados["validos"]
+            estado["invalidos"] = dados["invalidos"]
+            atualizar_preview()
+            if dados["validos"].empty:
+                raise ValueError("Nenhum ID válido foi encontrado.")
+
+            dia_livre = dia_livre_para_lancamento()
+            dialogo = ft.AlertDialog(modal=True)
+            campo = ft.TextField(
+                label=f"Digite {PALAVRA_CONFIRMACAO}",
+                visible=not dia_livre,
+                width=360,
+            )
+            btn_confirmar = ft.ElevatedButton(
+                "Confirmar e iniciar",
+                icon=ft.Icons.PLAY_ARROW,
+                bgcolor=ft.Colors.DEEP_PURPLE_700,
+                color=ft.Colors.WHITE,
+                disabled=not dia_livre,
+            )
+
+            def validar_campo(ev=None):
+                btn_confirmar.disabled = bool(
+                    not dia_livre and not confirmacao_dia_atipico_valida(campo.value)
+                )
+                page.update()
+
+            def cancelar(ev=None):
+                try:
+                    page.close(dialogo)
+                except Exception:
+                    dialogo.open = False
+                    page.update()
+
+            def confirmar(ev=None):
+                autorizado = dia_livre or confirmacao_dia_atipico_valida(campo.value)
+                if not autorizado:
+                    return
+                try:
+                    page.close(dialogo)
+                except Exception:
+                    dialogo.open = False
+                    page.update()
+                executar_confirmado(confirmacao_dia_atipico=autorizado)
+
+            campo.on_change = validar_campo
+            btn_confirmar.on_click = confirmar
+            alerta = ft.Container(
+                padding=10,
+                border_radius=8,
+                bgcolor=ft.Colors.with_opacity(
+                    0.08,
+                    ft.Colors.GREEN if dia_livre else ft.Colors.AMBER,
+                ),
+                border=ft.border.all(
+                    1,
+                    ft.Colors.GREEN_400 if dia_livre else ft.Colors.AMBER_500,
+                ),
+                content=ft.Text(
+                    (
+                        f"Hoje é {nome_dia_semana()}: dia rotineiro para lançamento de tarefas."
+                        if dia_livre
+                        else (
+                            f"Hoje é {nome_dia_semana()}. Os dias rotineiros são terça, quarta e quinta. "
+                            f"Para continuar, digite '{PALAVRA_CONFIRMACAO}'."
+                        )
+                    ),
+                    size=DEFAULT_FONT_SIZE,
+                    weight="bold",
+                ),
+            )
+            dialogo.title = ft.Text("Confirmar lançamento de tarefas")
+            dialogo.content = ft.Container(
+                width=620,
+                content=ft.Column(
+                    [
+                        ft.Text(
+                            "A automação criará a fase de espécie 40 — ANÁLISE PARA INSCRIÇÃO/VALIDAÇÃO "
+                            "para cada CréditoID válido.",
+                            size=DEFAULT_FONT_SIZE,
+                        ),
+                        ft.Text(
+                            f"IDs válidos: {len(dados['validos'])}\n"
+                            f"Falhas de validação: {len(dados['invalidos'])}",
+                            size=DEFAULT_FONT_SIZE,
+                            weight="bold",
+                        ),
+                        alerta,
+                        campo,
+                    ],
+                    spacing=10,
+                    tight=True,
+                ),
+            )
+            dialogo.actions = [
+                ft.TextButton("Cancelar", on_click=cancelar),
+                btn_confirmar,
+            ]
+            try:
+                page.open(dialogo)
+            except Exception:
+                page.dialog = dialogo
+                dialogo.open = True
+                page.update()
+        except Exception as ex:
+            mostrar_alerta(ft, page, "Validação", str(ex), tipo="error")
+
+    file_picker.on_result = on_file_picked
+    btn_molde.on_click = baixar_molde
+    btn_selecionar.on_click = selecionar_planilha
+    btn_executar.on_click = abrir_confirmacao
+    btn_parar.on_click = parar
+    btn_abrir.on_click = abrir_resultado
+    btn_limpar.on_click = limpar
+
+    aviso_regra = ft.Container(
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.WARNING_AMBER_OUTLINED, color=ft.Colors.AMBER_800),
+                ft.Text(
+                    "Terça, quarta e quinta são dias rotineiros para lançamento. Nos demais dias, "
+                    f"será obrigatório digitar a palavra '{PALAVRA_CONFIRMACAO}' na confirmação.",
+                    size=DEFAULT_FONT_SIZE,
+                    weight="bold",
+                ),
+            ],
+            spacing=8,
+        ),
+        padding=12,
+        border_radius=8,
+        bgcolor=ft.Colors.with_opacity(0.08, ft.Colors.AMBER),
+        border=ft.border.all(1, ft.Colors.AMBER_500),
+    )
+
     return ft.Column(
         controls=[
             ft.Row(
                 [
                     ft.Text(
-                        "Admin > Sapiens > Cadastro Sapiens > Dívida",
+                        "Admin > Sapiens > Cadastro Sapiens > Lançamento de tarefas solo",
                         size=10,
                         weight="bold",
                     )
@@ -2315,102 +3370,53 @@ def aba_admin_sapiens_divida(
                 content=ft.Column(
                     [
                         ft.Text(
-                            "⚖️ Cadastro no Sapiens Dívida",
+                            "📌 Lançamento de tarefas por CréditoID",
                             size=HEADING_FONT_SIZE,
                             weight="bold",
                         ),
-                        ft.Row(
-                            controls=[btn_entenda_mais],
-                            wrap=True,
-                            spacing=8,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
                         ft.Text(
-                            "Carregue a planilha molde para validar os dados, localizar o devedor pelo CPF/CNPJ "
-                            "e cadastrar os créditos no Sapiens Dívida. Depois de cada cadastro bem-sucedido, "
-                            "o mesmo NUP é varrido no Sapiens Administrativo. A execução renova o token sem "
-                            "reabrir o navegador, apresenta previsão dinâmica, permite parada segura e gera "
-                            "um XLSX integrado com cadastro, capa, juntadas e logs da varredura.",
+                            "Selecione uma planilha com a coluna ID. Para cada crédito, a automação cria "
+                            "a fase de espécie 40 — ANÁLISE PARA INSCRIÇÃO/VALIDAÇÃO.",
                             size=DEFAULT_FONT_SIZE,
                         ),
-                        ft.Container(
-                            content=ft.Row(
-                                [
-                                    ft.Icon(ft.Icons.INFO_OUTLINE, color=ft.Colors.BLUE_700),
-                                    ft.Text(
-                                        "Regra automática ativa: todo crédito criado com sucesso dispara a "
-                                        "varredura do processo correspondente no Sapiens Administrativo. Abaixo "
-                                        "também existe uma execução solo para NUPs já cadastrados.",
-                                        size=DEFAULT_FONT_SIZE,
-                                        italic=True,
-                                    ),
-                                ],
-                                spacing=8,
-                            ),
-                            padding=10,
-                            border_radius=8,
-                            bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.BLUE),
-                            border=ft.border.all(1, ft.Colors.BLUE_200),
-                        ),
+                        aviso_regra,
                         ft.Row(
                             [
                                 btn_molde,
                                 btn_selecionar,
                                 btn_executar,
                                 btn_parar,
-                                btn_abrir_resultado,
+                                btn_abrir,
                                 btn_limpar,
                             ],
                             wrap=True,
                             spacing=8,
                             run_spacing=8,
                         ),
-                        chk_enderecos_automatico,
                         txt_arquivo,
                         txt_saida,
-                        txt_resumo_planilha,
+                        txt_resumo,
                     ],
                     spacing=10,
                 ),
                 padding=15,
                 border_radius=10,
-                border=ft.border.all(1, ft.Colors.GREY_500),
-                bgcolor=ft.Colors.with_opacity(0.04, ft.Colors.ON_SURFACE),
+                border=ft.border.all(1, ft.Colors.DEEP_PURPLE_300),
+                bgcolor=ft.Colors.with_opacity(0.04, ft.Colors.DEEP_PURPLE),
             ),
             container_preview,
-            painel_progresso,
+            painel,
             ft.ExpansionTile(
                 title=ft.Text(
-                    "Logs principais da execução",
+                    "Logs do lançamento de tarefas",
                     size=DEFAULT_FONT_SIZE + 1,
                     weight="bold",
                 ),
                 subtitle=ft.Text(
-                    "A lista é limitada aos eventos recentes para preservar o desempenho da interface.",
+                    "Eventos recentes; o histórico completo é salvo no XLSX.",
                     size=DEFAULT_FONT_SIZE,
                 ),
-                controls=[
-                    ft.Container(
-                        content=log_execucao,
-                        padding=10,
-                    )
-                ],
-            ),
-            ft.Divider(height=20),
-            container_varredura_solo,
-            container_preview_varredura,
-            painel_varredura,
-            ft.ExpansionTile(
-                title=ft.Text(
-                    "Logs da varredura solo",
-                    size=DEFAULT_FONT_SIZE + 1,
-                    weight="bold",
-                ),
-                subtitle=ft.Text(
-                    "Eventos recentes da execução independente no Sapiens Administrativo.",
-                    size=DEFAULT_FONT_SIZE,
-                ),
-                controls=[ft.Container(content=log_varredura, padding=10)],
+                controls=[ft.Container(content=log_execucao, padding=10)],
             ),
         ],
         expand=True,

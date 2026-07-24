@@ -12,6 +12,9 @@ class Perfil(str, Enum):
 
 class Recurso(str, Enum):
     INICIO = "Inicio"
+    HOME_FAVORITOS = "Home_Favoritos"
+    HOME_HISTORICO = "Home_Historico"
+    HOME_CONFIGURACOES = "Home_Configuracoes"
     SOBRE = "Sobre"
 
     SIOR_CONSULTA = "SIOR_Consulta"
@@ -41,6 +44,11 @@ class Recurso(str, Enum):
     ADMIN_Sapiens_Tarefas_Em_Aberto_Setor = "ADMIN_Sapiens_Tarefas_Em_Aberto_Setor"
     ADMIN_Sapiens_Creditos_Suspensos_Parcelamento = "ADMIN_Sapiens_Creditos_Suspensos_Parcelamento"
     ADMIN_Sapiens_Download_Processo_NUP = "ADMIN_Sapiens_Download_Processo_NUP"
+    ADMIN_Sapiens_Divida = "ADMIN_Sapiens_Divida"
+    ADMIN_Sapiens_Divida_Cadastro = "ADMIN_Sapiens_Divida_Cadastro"
+    ADMIN_Sapiens_Divida_Varredura = "ADMIN_Sapiens_Divida_Varredura"
+    ADMIN_Sapiens_Divida_Lancamento = "ADMIN_Sapiens_Divida_Lancamento"
+    ADMIN_Sapiens_Divida_Redistribuicao = "ADMIN_Sapiens_Divida_Redistribuicao"
 
     ADMIN_USUARIOS = "ADMIN_Usuarios"
     ADMIN_CONFIGURACOES = "ADMIN_Configuracoes"
@@ -57,6 +65,9 @@ class Recurso(str, Enum):
 
 PERMISSOES_TECNICO = {
     Recurso.INICIO,
+    Recurso.HOME_FAVORITOS,
+    Recurso.HOME_HISTORICO,
+    Recurso.HOME_CONFIGURACOES,
     Recurso.SOBRE,
 
     Recurso.SIOR_CONSULTA,
@@ -80,6 +91,9 @@ PERMISSOES_TECNICO = {
 
 PERMISSOES_SUPERVISAO = {
     Recurso.INICIO,
+    Recurso.HOME_FAVORITOS,
+    Recurso.HOME_HISTORICO,
+    Recurso.HOME_CONFIGURACOES,
     Recurso.SOBRE,
 
     Recurso.SIOR_CONSULTA,
