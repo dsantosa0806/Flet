@@ -60,6 +60,9 @@ from views.admin.aba_admin_sapiens_tarefas_em_aberto_setor import (
 from views.admin.aba_admin_sapiens_creditos_suspensos_parcelamento import (
     aba_admin_sapiens_creditos_suspensos_parcelamento
 )
+from views.admin.aba_admin_sapiens_divida import (
+    aba_admin_sapiens_divida
+)
 from views.admin.aba_admin_sapiens_download_processo import (
     aba_admin_sapiens_download_processo)
 from views.aba_sior_distribuicao_processos import aba_sior_distribuicao_processos
@@ -586,6 +589,26 @@ def main(page: ft.Page):
                         desbloquear
                     )
 
+                case "ADMIN_Sapiens_Divida":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_divida(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
                 case "ADMIN_Sapiens_Download_Processo_NUP":
                     conteudo_abas.content = aba_admin_sapiens_download_processo(
                         ft,
@@ -1010,36 +1033,57 @@ def main(page: ft.Page):
                         ),
                         controls=somente_permitidos([
 
-                            item_menu(
-                                "Relatórios de Tarefas",
-                                ft.Icons.ASSIGNMENT_OUTLINED,
-                                "ADMIN_Sapiens_Tarefas",
-                                largura=280,
-                                permitido=True
+                            ft.SubmenuButton(
+                                content=texto_submenu_admin(
+                                    "Relatórios",
+                                    ft.Icons.ASSESSMENT_OUTLINED
+                                ),
+                                controls=somente_permitidos([
+                                    item_menu(
+                                        "Relatórios de Tarefas",
+                                        ft.Icons.ASSIGNMENT_OUTLINED,
+                                        "ADMIN_Sapiens_Tarefas",
+                                        largura=330,
+                                        permitido=True
+                                    ),
+                                    item_menu(
+                                        "Extintos por Pagamento",
+                                        ft.Icons.MONETIZATION_ON_OUTLINED,
+                                        "ADMIN_Sapiens_Extintos_Pagamento",
+                                        largura=330,
+                                        permitido=True
+                                    ),
+                                    item_menu(
+                                        "Sapiens - Tarefas em Aberto Setor",
+                                        ft.Icons.PENDING_ACTIONS_OUTLINED,
+                                        "ADMIN_Sapiens_Tarefas_Em_Aberto_Setor",
+                                        largura=350,
+                                        permitido=True
+                                    ),
+                                    item_menu(
+                                        "Créditos Suspensos por Parcelamento",
+                                        ft.Icons.PAUSE_CIRCLE_OUTLINE,
+                                        "ADMIN_Sapiens_Creditos_Suspensos_Parcelamento",
+                                        largura=380,
+                                        permitido=True
+                                    ),
+                                ])
                             ),
 
-                            item_menu(
-                                "Extintos por Pagamento",
-                                ft.Icons.MONETIZATION_ON_OUTLINED,
-                                "ADMIN_Sapiens_Extintos_Pagamento",
-                                largura=300,
-                                permitido=True
-                            ),
-
-                            item_menu(
-                                "Sapiens - Tarefas em Aberto Setor",
-                                ft.Icons.PENDING_ACTIONS_OUTLINED,
-                                "ADMIN_Sapiens_Tarefas_Em_Aberto_Setor",
-                                largura=330,
-                                permitido=True
-                            ),
-
-                            item_menu(
-                                "Créditos Suspensos por Parcelamento",
-                                ft.Icons.PAUSE_CIRCLE_OUTLINE,
-                                "ADMIN_Sapiens_Creditos_Suspensos_Parcelamento",
-                                largura=360,
-                                permitido=True
+                            ft.SubmenuButton(
+                                content=texto_submenu_admin(
+                                    "Cadastro Sapiens",
+                                    ft.Icons.APP_REGISTRATION_OUTLINED
+                                ),
+                                controls=somente_permitidos([
+                                    item_menu(
+                                        "Dívida",
+                                        ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED,
+                                        "ADMIN_Sapiens_Divida",
+                                        largura=300,
+                                        permitido=True
+                                    ),
+                                ])
                             ),
 
                             item_menu(

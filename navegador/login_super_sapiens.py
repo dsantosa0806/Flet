@@ -35,6 +35,70 @@ SUPERSAPIENS_URL_HOME: str = "https://supersapiens.agu.gov.br/"
 SUPERSAPIENS_URL_DIVIDA: str = "https://supersapiens.agu.gov.br/apps/divida"
 
 
+# ================= REGISTRO DE NAVEGADORES DO SUPER SAPIENS =================
+# Permite que a interface encerre somente os navegadores Selenium criados por
+# este módulo quando o usuário solicita a parada de uma automação.
+_NAVEGADORES_SUPER_SAPIENS = {}
+_NAVEGADORES_SUPER_SAPIENS_LOCK = threading.Lock()
+
+
+def registrar_navegador_super_sapiens(navegador):
+    if navegador:
+        try:
+            with _NAVEGADORES_SUPER_SAPIENS_LOCK:
+                _NAVEGADORES_SUPER_SAPIENS[id(navegador)] = navegador
+        except Exception:
+            pass
+    return navegador
+
+
+def desregistrar_navegador_super_sapiens(navegador) -> None:
+    if navegador:
+        try:
+            with _NAVEGADORES_SUPER_SAPIENS_LOCK:
+                _NAVEGADORES_SUPER_SAPIENS.pop(id(navegador), None)
+        except Exception:
+            pass
+
+
+def encerrar_navegador_super_sapiens(navegador, log=None) -> None:
+    if not navegador:
+        return
+    try:
+        navegador.quit()
+        if log:
+            log("✅ Navegador do Super Sapiens encerrado.")
+    except Exception:
+        pass
+    finally:
+        desregistrar_navegador_super_sapiens(navegador)
+
+
+def encerrar_navegadores_super_sapiens(log=None) -> int:
+    """Encerra apenas navegadores Selenium registrados por este módulo."""
+    try:
+        with _NAVEGADORES_SUPER_SAPIENS_LOCK:
+            navegadores = list(_NAVEGADORES_SUPER_SAPIENS.values())
+            _NAVEGADORES_SUPER_SAPIENS.clear()
+    except Exception:
+        navegadores = []
+
+    encerrados = 0
+    for navegador in navegadores:
+        try:
+            navegador.quit()
+            encerrados += 1
+        except Exception:
+            pass
+
+    if encerrados and log:
+        try:
+            log(f"✅ {encerrados} navegador(es) do Super Sapiens encerrado(s).")
+        except Exception:
+            pass
+    return encerrados
+
+
 # ========================== JWT / TOKEN ==========================
 def _parece_jwt(token: str) -> bool:
     """Verificação leve para formato de JWT."""
@@ -406,7 +470,9 @@ def obter_token(forcar_novo: bool = False) -> str:
         print("ℹ️  Ativando automation visível para facilitar login.")
         headless = False
 
-    navegador = webdriver.Chrome(options=option_navegador(headless))
+    navegador = registrar_navegador_super_sapiens(
+        webdriver.Chrome(options=option_navegador(headless))
+    )
     try:
         acessa_home(navegador)
         load_cookies(navegador)  # ok se não existir
@@ -440,10 +506,7 @@ def obter_token(forcar_novo: bool = False) -> str:
         return token
 
     finally:
-        try:
-            navegador.quit()
-        except Exception:
-            pass
+        encerrar_navegador_super_sapiens(navegador)
 
 
 # ======================= REFRESH / KEEP-ALIVE =======================
