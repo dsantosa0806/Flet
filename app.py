@@ -45,6 +45,9 @@ from views.admin.aba_admin_sior_varredura_encaminhamento import (
 from views.admin.aba_admin_sior_encaminhar_devedores import (
     aba_admin_sior_encaminhar_devedores
 )
+from views.admin.aba_admin_sior_distribuicao_devedores import (
+    aba_admin_sior_distribuicao_devedores
+)
 from views.admin.aba_admin_sior_encaminhar_ait import (
     aba_admin_sior_encaminhar_ait
 )
@@ -455,6 +458,26 @@ def main(page: ft.Page):
                         return
 
                     conteudo_abas.content = aba_admin_sior_varredura_encaminhamento(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_SIOR_Distribuicao_Devedores":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sior_distribuicao_devedores(
                         ft,
                         DEFAULT_FONT_SIZE,
                         HEADING_FONT_SIZE,
@@ -923,6 +946,14 @@ def main(page: ft.Page):
                                 "Registro de Pagamento",
                                 ft.Icons.PAYMENT,
                                 "ADMIN_SIOR_Registro_Pagamento",
+                                largura=280,
+                                permitido=True
+                            ),
+
+                            item_menu(
+                                "Distribuição de Devedores",
+                                ft.Icons.ACCOUNT_TREE_OUTLINED,
+                                "ADMIN_SIOR_Distribuicao_Devedores",
                                 largura=280,
                                 permitido=True
                             ),
