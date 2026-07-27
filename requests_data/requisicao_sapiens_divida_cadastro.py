@@ -106,6 +106,9 @@ COLUNAS_LOG = [
     "DefesaProtocolo",
     "DefesaJulgamento",
     "DefesaCiencia",
+    "NotificacaoInicialOriginal",
+    "NotificacaoInicialEnviada",
+    "AjusteNotificacaoPorDefesa",
     "PessoaID",
     "CreditoID",
     "NumeroCredito",
@@ -313,6 +316,39 @@ def _avaliar_defesa_registro(registro: Dict[str, Any]) -> Tuple[bool, Dict[str, 
         )
 
     return True, datas
+
+
+def _resolver_notificacao_inicial_para_defesa(
+    registro: Dict[str, Any],
+    defesa_preenchida: bool,
+    datas_defesa: Dict[str, Any],
+) -> Tuple[Optional[pd.Timestamp], bool]:
+    """Resolve a data de notificação inicial efetivamente enviada ao Sapiens.
+
+    Regra de segurança:
+      - sem defesa: mantém NOTIFICACAO;
+      - com defesa e DEFESA_PROTOCOLO anterior à NOTIFICACAO:
+        envia DEFESA_PROTOCOLO também como notificação inicial;
+      - nos demais casos: mantém NOTIFICACAO.
+
+    O ajuste garante que a data de apresentação da defesa seja igual ou
+    posterior à data de notificação inicial, prevenindo o retorno HTTP 422.
+    """
+    notificacao = registro.get("_NOTIFICACAO")
+    if not defesa_preenchida:
+        return notificacao, False
+
+    protocolo = datas_defesa.get("DEFESA_PROTOCOLO")
+    if _valor_vazio(protocolo) or _valor_vazio(notificacao):
+        return notificacao, False
+
+    protocolo_data = pd.Timestamp(pd.to_datetime(protocolo, dayfirst=True)).normalize()
+    notificacao_data = pd.Timestamp(pd.to_datetime(notificacao, dayfirst=True)).normalize()
+
+    if protocolo_data < notificacao_data:
+        return protocolo_data, True
+
+    return notificacao_data, False
 
 
 def _data_iso(valor: Any) -> Optional[str]:
@@ -825,6 +861,22 @@ class ClienteSapiensDivida:
         # com e sem defesa, o pandas converte os vazios em pd.NaT, que não é
         # None e fazia o sistema enviar defesaApresentada=True indevidamente.
         defesa_preenchida, datas_defesa = _avaliar_defesa_registro(registro)
+        notificacao_inicial_envio, notificacao_ajustada = (
+            _resolver_notificacao_inicial_para_defesa(
+                registro,
+                defesa_preenchida,
+                datas_defesa,
+            )
+        )
+
+        if notificacao_ajustada:
+            _log(
+                self.log,
+                "ℹ️ Ajuste preventivo de defesa: a Notificação Inicial enviada ao "
+                f"Sapiens foi alterada de {_data_br(registro.get('_NOTIFICACAO'))} "
+                f"para {_data_br(notificacao_inicial_envio)}, pois o protocolo da "
+                "defesa é anterior à notificação original.",
+            )
 
         descricao = str(registro.get("COMPLEMENTO2") or "").strip()
         for campo, rotulo in [
@@ -864,7 +916,7 @@ class ClienteSapiensDivida:
             "creditoPosteriorUniformizacaoSelic": True,
             "defesaApresentada": bool(defesa_preenchida),
             "dataConstituicaoDefinitiva": _data_iso(registro.get("_CONSTITUICAO")),
-            "dataNotificacaoInicial": _data_iso(registro.get("_NOTIFICACAO")),
+            "dataNotificacaoInicial": _data_iso(notificacao_inicial_envio),
             "dataDecursoPrazoDefesa": (
                 None if defesa_preenchida else _data_iso(registro.get("_DECURSO"))
             ),
@@ -926,6 +978,9 @@ class ClienteSapiensDivida:
         if not isinstance(dados, dict):
             dados = {}
         dados["payload"] = payload
+        dados["notificacaoInicialOriginal"] = _data_br(registro.get("_NOTIFICACAO"))
+        dados["notificacaoInicialEnviada"] = _data_br(notificacao_inicial_envio)
+        dados["ajusteNotificacaoPorDefesa"] = bool(notificacao_ajustada)
         return dados
 
 
@@ -951,6 +1006,9 @@ def _registro_log_base(registro: Dict[str, Any]) -> Dict[str, Any]:
         "DefesaProtocolo": _data_br(registro.get("_DEFESA_PROTOCOLO")),
         "DefesaJulgamento": _data_br(registro.get("_DEFESA_JULGAMENTO")),
         "DefesaCiencia": _data_br(registro.get("_DEFESA_CIENCIA")),
+        "NotificacaoInicialOriginal": _data_br(registro.get("_NOTIFICACAO")),
+        "NotificacaoInicialEnviada": "",
+        "AjusteNotificacaoPorDefesa": "",
         "PessoaID": "",
         "CreditoID": "",
         "NumeroCredito": "",
@@ -1093,6 +1151,18 @@ def executar_cadastro_divida(
 
                 emitir(f"Cadastrando crédito {numero1} / documento {numero2} no Sapiens Dívida...")
                 resposta = cliente.criar_credito(registro, int(pessoa_id))
+                notificacao_enviada = resposta.get("notificacaoInicialEnviada", "")
+                ajuste_notificacao = bool(resposta.get("ajusteNotificacaoPorDefesa"))
+                log_item.update(
+                    {
+                        "NotificacaoInicialOriginal": resposta.get(
+                            "notificacaoInicialOriginal",
+                            _data_br(registro.get("_NOTIFICACAO")),
+                        ),
+                        "NotificacaoInicialEnviada": notificacao_enviada,
+                        "AjusteNotificacaoPorDefesa": "SIM" if ajuste_notificacao else "NÃO",
+                    }
+                )
                 duracao_item = time.monotonic() - inicio_item
                 duracoes.append(duracao_item)
 
@@ -1126,6 +1196,9 @@ def executar_cadastro_divida(
                         "Status": STATUS_SUCESSO,
                         "Mensagem": "Crédito criado com sucesso.",
                         "DataHoraCadastro": log_item["DataHora"],
+                        "NotificacaoInicialOriginal": log_item["NotificacaoInicialOriginal"],
+                        "NotificacaoInicialEnviada": log_item["NotificacaoInicialEnviada"],
+                        "AjusteNotificacaoPorDefesa": log_item["AjusteNotificacaoPorDefesa"],
                         "StatusLancamentoTarefa": "NÃO SOLICITADO",
                         "MensagemLancamentoTarefa": "Lançamento automático não solicitado.",
                         "FaseID": "",

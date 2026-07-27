@@ -9,7 +9,6 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import pandas as pd
 
 from .database import RepositorioNupsCadastrados, normalizar_nup
-from .autos_editais_repository import RepositorioAutosEditais, normalizar_auto
 from .editais_repository import RepositorioEditaisAjustes, normalizar_numero_edital
 from .paths import ARQUIVO_DICIONARIO_PATH, garantir_estrutura
 
@@ -19,9 +18,6 @@ ABA_CORRECAO = "Realizar Correção"
 ABA_PENDENTE = "Pendente para Cadastro"
 COLUNA_OBSERVACAO = "Observação Integração"
 COLUNA_CLASSIFICACAO = "Classificação Integração"
-COLUNA_EDITAL_NA_BASE = "Edital NA Base Apoio"
-COLUNA_EDITAL_NP_BASE = "Edital NP Base Apoio"
-COLUNA_ANALISE_EDITAIS = "Análise Editais"
 
 
 COLUNAS_MOLDE_CADASTRO = [
@@ -87,16 +83,6 @@ MAPEAMENTO_MOLDE = {
     "DEFESA_JULGAMENTO": ["Defesa Data Julgamento", "DEFESA_JULGAMENTO"],
     "DEFESA_CIENCIA": ["Data Ciência Decisão Defesa", "DEFESA_CIENCIA"],
 }
-
-
-ALIASES_AUTO = [
-    "Número do Auto - Auto de Infração",
-    "NUMERO1",
-    "Número do Auto2",
-    "AUTO",
-    "Auto",
-    "AIT",
-]
 
 
 ALIASES_EDITAIS = {
@@ -193,13 +179,7 @@ def _data_valida(valor: Any) -> bool:
 def _data_normalizada(valor: Any) -> Optional[pd.Timestamp]:
     if _valor_vazio(valor):
         return None
-    texto = str(valor).strip()
-    # Datas da base SQLite são persistidas em ISO (aaaa-mm-dd). Aplicar
-    # dayfirst=True nesse formato inverteria mês e dia em datas ambíguas.
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", texto):
-        data = pd.to_datetime(texto, format="%Y-%m-%d", errors="coerce")
-    else:
-        data = pd.to_datetime(valor, dayfirst=True, errors="coerce")
+    data = pd.to_datetime(valor, dayfirst=True, errors="coerce")
     if pd.isna(data):
         return None
     return pd.Timestamp(data).normalize()
@@ -422,16 +402,6 @@ def _regra_dispara(regra: RegraClassificacao, valor: Any) -> bool:
     if regra.condicao == "IGUAL":
         return valor_norm == esperado_norm
     if regra.condicao == "VAZIO_OU_IGUAL":
-        # Para Complemento2, o caractere "-" é um valor permitido.
-        # Valores realmente vazios e "NÃO MAPEADO" continuam reprovados.
-        campo_norm = _normalizar_coluna(regra.campo)
-
-        if (
-                campo_norm == _normalizar_coluna("Complemento2")
-                and str(valor or "").strip() == "-"
-        ):
-            return False
-
         return _valor_vazio(valor) or valor_norm == esperado_norm
     if regra.condicao == "SUPERVISOR_INVALIDO":
         return (
@@ -512,75 +482,73 @@ def _orientacao_pendente(texto: Any) -> bool:
     return any(item in normalizado for item in indicadores)
 
 
-def _validar_edital_por_numero(
+def _validar_edital(
     row: pd.Series,
     tipo: str,
-    numero_edital: Any,
     repositorio: RepositorioEditaisAjustes,
-) -> Tuple[List[str], str]:
-    """Reproduz as fórmulas da planilha de validação de editais.
-
-    O número do edital não é mais obtido do resultado do SIOR. Ele chega da
-    base AUTO → EDITAL. A base ``Editais com ajustes`` só cria correção quando
-    possui uma data esperada e ela diverge da data observada no registro.
-    Edital inexistente na base de ajustes equivale a ``Ok - Sem Vício``.
-    """
-    tipo = str(tipo or "").upper()
+) -> Tuple[List[str], List[str]]:
+    tipo = tipo.upper()
     sufixo = "na" if tipo == "NA" else "np"
-    numero_norm = normalizar_numero_edital(numero_edital)
-    if not numero_norm:
-        return [], f"Edital {tipo} não informado na base AUTO/Editais."
-
-    base = repositorio.buscar(tipo, numero_norm)
-    if not base:
-        return [], f"Edital {tipo} {numero_norm}: Ok - Sem Vício (sem ajuste cadastrado)."
-
+    numero = _obter_valor(row, ALIASES_EDITAIS[f"numero_{sufixo}"])
     publicacao = _obter_valor(row, ALIASES_EDITAIS[f"publicacao_{sufixo}"])
     vencimento = _obter_valor(row, ALIASES_EDITAIS[f"vencimento_{sufixo}"])
+    utilizacao = _obter_valor(
+        row,
+        [
+            f"Publicação Editalícia {tipo}",
+            f"Utilização de Publicação Editalícia? - Notificação de {'Autuação' if tipo == 'NA' else 'Penalidade'}",
+            f"Validação Utilizou AR {tipo} ou Edital {tipo}",
+        ],
+    )
+
+    usa_edital = (
+        _normalizar_texto(utilizacao) in {"SIM", f"EDITAL {tipo}"}
+        or bool(normalizar_numero_edital(numero))
+    )
+    if not usa_edital:
+        return [], []
+
+    numero_norm = normalizar_numero_edital(numero)
+    if not numero_norm:
+        return [f"Edital {tipo}: número não identificado para validação."], []
+
+    base = repositorio.buscar(tipo, numero)
+    if not base:
+        return [], []
+
+    pendentes: List[str] = []
+    correcoes: List[str] = []
+    orientacao = str(base.get("orientacao") or "").strip()
+    if _orientacao_pendente(orientacao):
+        pendentes.append(f"Edital {tipo} {numero}: {orientacao}")
+        return correcoes, pendentes
+
     esperado_publicacao = _data_normalizada(base.get("data_publicacao"))
     esperado_vencimento = _data_normalizada(base.get("data_vencimento"))
     atual_publicacao = _data_normalizada(publicacao)
     atual_vencimento = _data_normalizada(vencimento)
 
-    correcoes: List[str] = []
-    analises: List[str] = []
-
-    if esperado_publicacao is None:
-        analises.append("publicação: Ok - Sem Vício")
-    elif esperado_publicacao == atual_publicacao:
-        analises.append("publicação: Ok - Datas Iguais")
-    else:
-        analises.append("publicação: Datas Divergentes")
+    if esperado_publicacao is not None and esperado_publicacao != atual_publicacao:
         correcoes.append(
-            f"Edital {tipo} {numero_norm}: publicação divergente "
+            f"Edital {tipo} {numero}: publicação divergente "
             f"(esperado {esperado_publicacao.strftime('%d/%m/%Y')}; "
             f"encontrado {atual_publicacao.strftime('%d/%m/%Y') if atual_publicacao is not None else 'vazio/inválido'})."
         )
-
-    if esperado_vencimento is None:
-        analises.append("vencimento: Ok - Sem Vício")
-    elif esperado_vencimento == atual_vencimento:
-        analises.append("vencimento: Ok - Datas Iguais")
-    else:
-        analises.append("vencimento: Datas Divergentes")
+    if esperado_vencimento is not None and esperado_vencimento != atual_vencimento:
         correcoes.append(
-            f"Edital {tipo} {numero_norm}: vencimento divergente "
+            f"Edital {tipo} {numero}: vencimento divergente "
             f"(esperado {esperado_vencimento.strftime('%d/%m/%Y')}; "
             f"encontrado {atual_vencimento.strftime('%d/%m/%Y') if atual_vencimento is not None else 'vazio/inválido'})."
         )
-
-    orientacao = str(base.get("orientacao") or "").strip()
     if correcoes and orientacao:
         correcoes.append(f"Orientação do edital {tipo}: {orientacao}")
-
-    return correcoes, f"Edital {tipo} {numero_norm}: " + "; ".join(analises)
+    return correcoes, pendentes
 
 
 def particionar_dados_cadastro(
     df: pd.DataFrame,
     repositorio_nups: Optional[RepositorioNupsCadastrados] = None,
     repositorio_editais: Optional[RepositorioEditaisAjustes] = None,
-    repositorio_autos_editais: Optional[RepositorioAutosEditais] = None,
     caminho_dicionario: Optional[Path | str] = None,
 ) -> ResultadoTratamento:
     if df is None or df.empty:
@@ -591,7 +559,6 @@ def particionar_dados_cadastro(
 
     repositorio_nups = repositorio_nups or RepositorioNupsCadastrados()
     repositorio_editais = repositorio_editais or RepositorioEditaisAjustes()
-    repositorio_autos_editais = repositorio_autos_editais or RepositorioAutosEditais()
 
     # A limpeza prevista no dicionário deve anteceder toda validação e a
     # separação das abas. Assim, todas as saídas refletem exatamente os valores
@@ -608,13 +575,6 @@ def particionar_dados_cadastro(
         repositorio_nups.existentes(df_trabalho[nup_col].tolist())
         if nup_col
         else set()
-    )
-
-    auto_col = _encontrar_coluna(df_trabalho, ALIASES_AUTO)
-    autos_mapeados = (
-        repositorio_autos_editais.buscar_varios(df_trabalho[auto_col].tolist())
-        if auto_col
-        else {}
     )
 
     classificados: List[Dict[str, Any]] = []
@@ -640,43 +600,10 @@ def particionar_dados_cadastro(
                 elif aba_destino == ABA_CORRECAO:
                     correcoes.append(mensagem)
 
-        auto = _obter_valor(row, ALIASES_AUTO)
-        auto_norm = normalizar_auto(auto)
-        mapeamento_edital = autos_mapeados.get(auto_norm) if auto_norm else None
-        analises_editais: List[str] = []
-
-        if not mapeamento_edital:
-            registro[COLUNA_EDITAL_NA_BASE] = ""
-            registro[COLUNA_EDITAL_NP_BASE] = ""
-            registro[COLUNA_ANALISE_EDITAIS] = (
-                "AUTO não localizado na base de apoio — sem restrição de edital."
-            )
-        else:
-            numero_na = mapeamento_edital.get("edital_na") or ""
-            numero_np = mapeamento_edital.get("edital_np") or ""
-            registro[COLUNA_EDITAL_NA_BASE] = numero_na
-            registro[COLUNA_EDITAL_NP_BASE] = numero_np
-
-            for tipo, numero_edital in (("NA", numero_na), ("NP", numero_np)):
-                if not normalizar_numero_edital(numero_edital):
-                    analises_editais.append(
-                        f"Edital {tipo} não informado para o AUTO {auto_norm}."
-                    )
-                    continue
-                cor_edital, analise_edital = _validar_edital_por_numero(
-                    row,
-                    tipo,
-                    numero_edital,
-                    repositorio_editais,
-                )
-                correcoes.extend(cor_edital)
-                analises_editais.append(analise_edital)
-
-            registro[COLUNA_ANALISE_EDITAIS] = (
-                " | ".join(analises_editais)
-                if analises_editais
-                else "AUTO localizado, sem edital NA/NP informado."
-            )
+        for tipo in ("NA", "NP"):
+            cor_edital, pen_edital = _validar_edital(row, tipo, repositorio_editais)
+            correcoes.extend(cor_edital)
+            pendentes.extend(pen_edital)
 
         # Evita observações repetidas, mantendo a ordem de detecção.
         correcoes = list(dict.fromkeys(m for m in correcoes if m))

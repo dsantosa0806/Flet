@@ -185,6 +185,7 @@ class OrquestradorCadastramentoIntegrado:
         )
         pasta_execucao.mkdir(parents=True, exist_ok=True)
         caminho_resultado = pasta_execucao / "resultado_cadastramento_integrado.xlsx"
+        caminho_resultado_resumido = pasta_execucao / "Resultado_Resumido.xlsx"
         caminho_classificado = pasta_execucao / "dados_cadastro_SD_classificado.xlsx"
 
         precisa_sapiens = any(
@@ -585,7 +586,13 @@ class OrquestradorCadastramentoIntegrado:
                     total_etapas,
                     total_etapas,
                     etapas[-1],
-                    {"percentual": 100, "status": f"Arquivo final gerado: {caminho_resultado}"},
+                    {
+                        "percentual": 100,
+                        "status": (
+                            f"Arquivos gerados: {caminho_resultado.name} e "
+                            f"{caminho_resultado_resumido.name}"
+                        ),
+                    },
                 )
             except Exception as ex_export:
                 status_final = "ERRO_EXPORTACAO" if status_final == "SUCESSO" else status_final
@@ -600,6 +607,11 @@ class OrquestradorCadastramentoIntegrado:
                 detalhes={
                     "execucao_id": self.execucao_id,
                     "arquivo": str(caminho_resultado),
+                    "arquivo_resumido": (
+                        str(caminho_resultado_resumido)
+                        if caminho_resultado_resumido.exists()
+                        else ""
+                    ),
                     "erro": erro_final,
                     **tratamento.resumo,
                 },
@@ -611,6 +623,11 @@ class OrquestradorCadastramentoIntegrado:
             "erro": erro_final,
             "pasta_saida": str(pasta_execucao),
             "arquivo_resultado": str(caminho_resultado) if caminho_resultado.exists() else "",
+            "arquivo_resultado_resumido": (
+                str(caminho_resultado_resumido)
+                if caminho_resultado_resumido.exists()
+                else ""
+            ),
             "arquivo_classificado": str(caminho_classificado) if caminho_classificado.exists() else "",
             "tratamento": tratamento,
             "sior": resultado_sior,

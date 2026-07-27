@@ -69,9 +69,9 @@ class UserDataService:
     def toggle_favorite(self, destination: str) -> bool:
         destination = str(destination or "").strip()
         route = get_route(destination)
-        # Permite favoritar a Central Sobre mesmo em catálogos legados que
-        # classificam essa rota institucional como não favorável.
-        if not route.favorite_allowed and destination != "Sobre":
+        # Permite favoritar telas institucionais adicionadas por patches mesmo
+        # quando o catálogo de rotas instalado ainda não conhece a nova rota.
+        if not route.favorite_allowed and destination not in {"Sobre", "ADMIN_Backlog"}:
             return False
         enabled = self.favorites_store.toggle(self.username, self.profile, destination)
         self.record(

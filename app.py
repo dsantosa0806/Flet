@@ -35,6 +35,7 @@ from utils.popups import mostrar_alerta
 from core.auth import obter_perfil_aplicacao
 from core.permissoes import Recurso, tem_permissao
 from views.admin.aba_admin_varredura_sior import aba_admin_varredura_sior
+from views.admin.aba_admin_backlog import aba_admin_backlog
 from views.admin.aba_admin_sapiens_tarefas import aba_admin_sapiens_tarefas
 from views.admin.aba_admin_sapiens_extintos_pagamento import (
     aba_admin_sapiens_extintos_pagamento
@@ -165,6 +166,7 @@ def main(page: ft.Page):
                 pass
 
             rotas_somente_admin = {
+                "ADMIN_Backlog",
                 "ADMIN_Varredura_SIOR",
                 "ADMIN_Sapiens_Extintos_Pagamento",
                 "ADMIN_SIOR_Suspensao",
@@ -388,7 +390,7 @@ def main(page: ft.Page):
                 btn_favorito_atual.tooltip = "Favorito indisponível para esta rota nesta versão."
                 return
             rota = get_route(destino)
-            favorito_permitido = rota.favorite_allowed or destino == "Sobre"
+            favorito_permitido = rota.favorite_allowed or destino in {"Sobre", "ADMIN_Backlog"}
             permitido = favorito_permitido and pode_acessar(destino)
             favorito = permitido and user_data.is_favorite(destino)
             btn_favorito_atual.disabled = not permitido
@@ -405,7 +407,7 @@ def main(page: ft.Page):
         def alternar_favorito_atual(e=None):
             destino = aba_atual.get("destino", "Inicio")
             rota = get_route(destino)
-            favorito_permitido = rota.favorite_allowed or destino == "Sobre"
+            favorito_permitido = rota.favorite_allowed or destino in {"Sobre", "ADMIN_Backlog"}
             if not favorito_permitido:
                 return
             favorito = user_data.toggle_favorite(destino)
@@ -498,6 +500,24 @@ def main(page: ft.Page):
                 return
 
             match opcao:
+                case "ADMIN_Backlog":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_backlog(
+                        ft,
+                        HEADING_FONT_SIZE,
+                        DEFAULT_FONT_SIZE,
+                        page=page,
+                    )
+
                 case "ADMIN_Varredura_SIOR":
                     if not IS_ADMIN:
                         conteudo_abas.content = acesso_negado()
@@ -1283,6 +1303,14 @@ def main(page: ft.Page):
             menu_admin = ft.SubmenuButton(
                 content=texto_menu_principal("Admin"),
                 controls=somente_permitidos([
+
+                    item_menu(
+                        "Backlog Técnico",
+                        ft.Icons.ARCHITECTURE,
+                        "ADMIN_Backlog",
+                        largura=280,
+                        permitido=True
+                    ),
 
                     # ==================================================
                     # SUBMENU ADMIN > SIOR

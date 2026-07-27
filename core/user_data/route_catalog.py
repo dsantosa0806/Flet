@@ -47,6 +47,35 @@ _ROUTES = [
     RouteInfo("ADMIN_Sapiens_Creditos_Suspensos_Parcelamento", "Créditos Suspensos por Parcelamento", "Admin > Sapiens", "PAUSE_CIRCLE_OUTLINE"),
     RouteInfo("ADMIN_Sapiens_Divida", "Cadastro de Dívida", "Admin > Sapiens", "ACCOUNT_BALANCE_WALLET_OUTLINED"),
     RouteInfo("ADMIN_Sapiens_Download_Processo_NUP", "Download Processo por NUP", "Sapiens", "DOWNLOAD"),
+    RouteInfo(
+        "ADMIN_Sapiens_Cadastramento_Integrado",
+        "Cadastramento Integrado",
+        "Admin > Sapiens > Integração",
+        "ACCOUNT_TREE_OUTLINED",
+    ),
+
+    RouteInfo(
+        "ADMIN_Sapiens_Integracao_Editais",
+        "Editais Ativos",
+        "Admin > Sapiens > Integração > Configurações",
+        "DESCRIPTION_OUTLINED",
+    ),
+
+    RouteInfo(
+        "ADMIN_Sapiens_Integracao_Nups",
+        "Banco de NUPs Cadastrados",
+        "Admin > Sapiens > Integração > Configurações",
+        "STORAGE_OUTLINED",
+    ),
+
+    RouteInfo(
+        "ADMIN_Sapiens_Integracao_Base_Auto",
+        "Importação Base de Apoio AUTO",
+        "Admin > Sapiens > Integração > Configurações",
+        "UPLOAD_FILE_OUTLINED",
+    ),
+
+
 ]
 
 ROUTES = {route.destination: route for route in _ROUTES}
