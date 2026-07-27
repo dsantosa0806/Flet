@@ -49,6 +49,7 @@ class Recurso(str, Enum):
     ADMIN_Sapiens_Divida_Varredura = "ADMIN_Sapiens_Divida_Varredura"
     ADMIN_Sapiens_Divida_Lancamento = "ADMIN_Sapiens_Divida_Lancamento"
     ADMIN_Sapiens_Divida_Redistribuicao = "ADMIN_Sapiens_Divida_Redistribuicao"
+    ADMIN_Sapiens_Cadastramento_Integrado = "ADMIN_Sapiens_Cadastramento_Integrado"
 
     ADMIN_USUARIOS = "ADMIN_Usuarios"
     ADMIN_CONFIGURACOES = "ADMIN_Configuracoes"

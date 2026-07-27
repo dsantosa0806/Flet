@@ -72,6 +72,9 @@ from views.admin.aba_admin_sapiens_divida import (
 from views.admin.aba_admin_sapiens_divida_redistribuicao import (
     aba_admin_sapiens_divida_redistribuicao,
 )
+from views.admin.aba_admin_sapiens_integracao import (
+    aba_admin_sapiens_integracao,
+)
 from views.admin.aba_admin_sapiens_download_processo import (
     aba_admin_sapiens_download_processo)
 from views.aba_sior_distribuicao_processos import aba_sior_distribuicao_processos
@@ -171,6 +174,7 @@ def main(page: ft.Page):
                 "ADMIN_Sapiens_Divida_Varredura",
                 "ADMIN_Sapiens_Divida_Lancamento",
                 "ADMIN_Sapiens_Divida_Redistribuicao",
+                "ADMIN_Sapiens_Cadastramento_Integrado",
             }
             if destino in rotas_somente_admin:
                 return IS_ADMIN
@@ -358,6 +362,14 @@ def main(page: ft.Page):
 
         def atualizar_botao_favorito():
             destino = aba_atual.get("destino", "Inicio")
+            # Compatibilidade: o route_catalog não faz parte deste patch.
+            # Evita que uma versão antiga do catálogo impeça a abertura da nova tela.
+            if destino == "ADMIN_Sapiens_Cadastramento_Integrado":
+                btn_favorito_atual.disabled = True
+                btn_favorito_atual.icon = ft.Icons.STAR_BORDER
+                btn_favorito_atual.icon_color = ft.Colors.GREY_500
+                btn_favorito_atual.tooltip = "Favorito indisponível para esta rota nesta versão."
+                return
             rota = get_route(destino)
             permitido = rota.favorite_allowed and pode_acessar(destino)
             favorito = permitido and user_data.is_favorite(destino)
@@ -789,6 +801,26 @@ def main(page: ft.Page):
                         return
 
                     conteudo_abas.content = aba_admin_sapiens_divida_lancamento_solo(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Cadastramento_Integrado":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_integracao(
                         ft,
                         DEFAULT_FONT_SIZE,
                         HEADING_FONT_SIZE,
@@ -1319,33 +1351,49 @@ def main(page: ft.Page):
 
                             ft.SubmenuButton(
                                 content=texto_submenu_admin(
+                                    "Integração",
+                                    ft.Icons.ACCOUNT_TREE_OUTLINED
+                                ),
+                                controls=somente_permitidos([
+                                    item_menu(
+                                        "Cadastramento Integrado",
+                                        ft.Icons.HUB_OUTLINED,
+                                        "ADMIN_Sapiens_Cadastramento_Integrado",
+                                        largura=350,
+                                        permitido=True
+                                    ),
+                                ])
+                            ),
+
+                            ft.SubmenuButton(
+                                content=texto_submenu_admin(
                                     "Cadastro Sapiens",
                                     ft.Icons.APP_REGISTRATION_OUTLINED
                                 ),
                                 controls=somente_permitidos([
                                     item_menu(
-                                        "Cadastramento Sapiens",
+                                        "Cadastramento Sapiens (dívida)",
                                         ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED,
                                         "ADMIN_Sapiens_Divida_Cadastro",
                                         largura=330,
                                         permitido=True
                                     ),
                                     item_menu(
-                                        "Varredura solo",
+                                        "Varredura cadastro (administrativo)",
                                         ft.Icons.MANAGE_SEARCH,
                                         "ADMIN_Sapiens_Divida_Varredura",
                                         largura=330,
                                         permitido=True
                                     ),
                                     item_menu(
-                                        "Lançamento de tarefas solo",
+                                        "Lançamento de tarefas (dívida)",
                                         ft.Icons.TASK_ALT,
                                         "ADMIN_Sapiens_Divida_Lancamento",
                                         largura=350,
                                         permitido=True
                                     ),
                                     item_menu(
-                                        "Redistribuir Créditos",
+                                        "Redistribuir Créditos (dívida)",
                                         ft.Icons.SWAP_HORIZ,
                                         "ADMIN_Sapiens_Divida_Redistribuicao",
                                         largura=350,

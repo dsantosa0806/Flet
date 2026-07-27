@@ -224,3 +224,47 @@ except Exception:
 RPA_DATA_DIR = os.getenv("RPA_DATA_DIR", r"C:\RPA_data")
 RPA_HISTORICO_RETENCAO_DIAS = int(os.getenv("RPA_HISTORICO_RETENCAO_DIAS", "90"))
 RPA_HISTORICO_LIMITE_EVENTOS = int(os.getenv("RPA_HISTORICO_LIMITE_EVENTOS", "20000"))
+
+# ==========================================================
+# CADASTRAMENTO INTEGRADO
+# ==========================================================
+# Os arquivos de referência são copiados no primeiro uso para C:\RPA_data.
+# Variáveis de ambiente podem sobrescrever qualquer caminho abaixo.
+RPA_INTEGRACAO_DIR = os.getenv(
+    "RPA_INTEGRACAO_DIR",
+    os.path.join(RPA_DATA_DIR, "integracao_cadastramento")
+)
+RPA_INTEGRACAO_REFERENCIAS_DIR = os.getenv(
+    "RPA_INTEGRACAO_REFERENCIAS_DIR",
+    os.path.join(RPA_INTEGRACAO_DIR, "referencias")
+)
+RPA_INTEGRACAO_NUPS_DB = os.getenv(
+    "RPA_INTEGRACAO_NUPS_DB",
+    os.path.join(RPA_INTEGRACAO_DIR, "nups_cadastrados.sqlite3")
+)
+RPA_INTEGRACAO_EDITAIS_DB = os.getenv(
+    "RPA_INTEGRACAO_EDITAIS_DB",
+    os.path.join(RPA_INTEGRACAO_DIR, "editais_ajustes.sqlite3")
+)
+RPA_INTEGRACAO_AUTOS_EDITAIS_DB = os.getenv(
+    "RPA_INTEGRACAO_AUTOS_EDITAIS_DB",
+    os.path.join(RPA_INTEGRACAO_DIR, "autos_editais.sqlite3")
+)
+RPA_INTEGRACAO_AUDITORIA_DB = os.getenv(
+    "RPA_INTEGRACAO_AUDITORIA_DB",
+    os.path.join(RPA_INTEGRACAO_DIR, "auditoria_integrada.sqlite3")
+)
+RPA_INTEGRACAO_DICIONARIO_XLSX = os.getenv(
+    "RPA_INTEGRACAO_DICIONARIO_XLSX",
+    os.path.join(
+        RPA_INTEGRACAO_REFERENCIAS_DIR,
+        "dicionario_dados_analisys_Apos_dados_cadastro_SD.xlsx"
+    )
+)
+RPA_INTEGRACAO_EDITAIS_XLSX = os.getenv(
+    "RPA_INTEGRACAO_EDITAIS_XLSX",
+    os.path.join(
+        RPA_INTEGRACAO_REFERENCIAS_DIR,
+        "Verificacoes_Datas_dos_Editais_Copia.xlsx"
+    )
+)
