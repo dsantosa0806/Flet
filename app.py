@@ -388,7 +388,8 @@ def main(page: ft.Page):
                 btn_favorito_atual.tooltip = "Favorito indisponível para esta rota nesta versão."
                 return
             rota = get_route(destino)
-            permitido = rota.favorite_allowed and pode_acessar(destino)
+            favorito_permitido = rota.favorite_allowed or destino == "Sobre"
+            permitido = favorito_permitido and pode_acessar(destino)
             favorito = permitido and user_data.is_favorite(destino)
             btn_favorito_atual.disabled = not permitido
             btn_favorito_atual.icon = ft.Icons.STAR if favorito else ft.Icons.STAR_BORDER
@@ -404,7 +405,8 @@ def main(page: ft.Page):
         def alternar_favorito_atual(e=None):
             destino = aba_atual.get("destino", "Inicio")
             rota = get_route(destino)
-            if not rota.favorite_allowed:
+            favorito_permitido = rota.favorite_allowed or destino == "Sobre"
+            if not favorito_permitido:
                 return
             favorito = user_data.toggle_favorite(destino)
             atualizar_botao_favorito()
@@ -1020,7 +1022,10 @@ def main(page: ft.Page):
                     conteudo_abas.content = aba_sobre(
                         ft,
                         HEADING_FONT_SIZE,
-                        DEFAULT_FONT_SIZE
+                        DEFAULT_FONT_SIZE,
+                        page=page,
+                        navegar=atualizar_conteudo,
+                        pode_acessar=pode_acessar,
                     )
 
                 case "Login Manual SIOR":

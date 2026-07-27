@@ -422,6 +422,16 @@ def _regra_dispara(regra: RegraClassificacao, valor: Any) -> bool:
     if regra.condicao == "IGUAL":
         return valor_norm == esperado_norm
     if regra.condicao == "VAZIO_OU_IGUAL":
+        # Para Complemento2, o caractere "-" é um valor permitido.
+        # Valores realmente vazios e "NÃO MAPEADO" continuam reprovados.
+        campo_norm = _normalizar_coluna(regra.campo)
+
+        if (
+                campo_norm == _normalizar_coluna("Complemento2")
+                and str(valor or "").strip() == "-"
+        ):
+            return False
+
         return _valor_vazio(valor) or valor_norm == esperado_norm
     if regra.condicao == "SUPERVISOR_INVALIDO":
         return (
