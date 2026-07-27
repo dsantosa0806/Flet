@@ -75,6 +75,15 @@ from views.admin.aba_admin_sapiens_divida_redistribuicao import (
 from views.admin.aba_admin_sapiens_integracao import (
     aba_admin_sapiens_integracao,
 )
+from views.admin.aba_admin_sapiens_integracao_editais import (
+    aba_admin_sapiens_integracao_editais,
+)
+from views.admin.aba_admin_sapiens_integracao_nups import (
+    aba_admin_sapiens_integracao_nups,
+)
+from views.admin.aba_admin_sapiens_integracao_base_auto import (
+    aba_admin_sapiens_integracao_base_auto,
+)
 from views.admin.aba_admin_sapiens_download_processo import (
     aba_admin_sapiens_download_processo)
 from views.aba_sior_distribuicao_processos import aba_sior_distribuicao_processos
@@ -175,6 +184,9 @@ def main(page: ft.Page):
                 "ADMIN_Sapiens_Divida_Lancamento",
                 "ADMIN_Sapiens_Divida_Redistribuicao",
                 "ADMIN_Sapiens_Cadastramento_Integrado",
+                "ADMIN_Sapiens_Integracao_Editais",
+                "ADMIN_Sapiens_Integracao_Nups",
+                "ADMIN_Sapiens_Integracao_Base_Auto",
             }
             if destino in rotas_somente_admin:
                 return IS_ADMIN
@@ -364,7 +376,12 @@ def main(page: ft.Page):
             destino = aba_atual.get("destino", "Inicio")
             # Compatibilidade: o route_catalog não faz parte deste patch.
             # Evita que uma versão antiga do catálogo impeça a abertura da nova tela.
-            if destino == "ADMIN_Sapiens_Cadastramento_Integrado":
+            if destino in {
+                "ADMIN_Sapiens_Cadastramento_Integrado",
+                "ADMIN_Sapiens_Integracao_Editais",
+                "ADMIN_Sapiens_Integracao_Nups",
+                "ADMIN_Sapiens_Integracao_Base_Auto",
+            }:
                 btn_favorito_atual.disabled = True
                 btn_favorito_atual.icon = ft.Icons.STAR_BORDER
                 btn_favorito_atual.icon_color = ft.Colors.GREY_500
@@ -821,6 +838,66 @@ def main(page: ft.Page):
                         return
 
                     conteudo_abas.content = aba_admin_sapiens_integracao(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Integracao_Editais":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_integracao_editais(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Integracao_Nups":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_integracao_nups(
+                        ft,
+                        DEFAULT_FONT_SIZE,
+                        HEADING_FONT_SIZE,
+                        page,
+                        bloquear,
+                        desbloquear
+                    )
+
+                case "ADMIN_Sapiens_Integracao_Base_Auto":
+                    if not IS_ADMIN:
+                        conteudo_abas.content = acesso_negado()
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text("🔒 Acesso restrito ao administrador."),
+                            bgcolor=ft.Colors.RED_400
+                        )
+                        page.snack_bar.open = True
+                        page.update()
+                        return
+
+                    conteudo_abas.content = aba_admin_sapiens_integracao_base_auto(
                         ft,
                         DEFAULT_FONT_SIZE,
                         HEADING_FONT_SIZE,
@@ -1361,6 +1438,35 @@ def main(page: ft.Page):
                                         "ADMIN_Sapiens_Cadastramento_Integrado",
                                         largura=350,
                                         permitido=True
+                                    ),
+                                    ft.SubmenuButton(
+                                        content=texto_submenu_admin(
+                                            "Configurações",
+                                            ft.Icons.SETTINGS_OUTLINED
+                                        ),
+                                        controls=somente_permitidos([
+                                            item_menu(
+                                                "Editais ativos",
+                                                ft.Icons.EVENT_AVAILABLE,
+                                                "ADMIN_Sapiens_Integracao_Editais",
+                                                largura=340,
+                                                permitido=True
+                                            ),
+                                            item_menu(
+                                                "Banco de NUPs cadastrados",
+                                                ft.Icons.STORAGE,
+                                                "ADMIN_Sapiens_Integracao_Nups",
+                                                largura=360,
+                                                permitido=True
+                                            ),
+                                            item_menu(
+                                                "Importação Base de apoio AUTO",
+                                                ft.Icons.UPLOAD_FILE,
+                                                "ADMIN_Sapiens_Integracao_Base_Auto",
+                                                largura=380,
+                                                permitido=True
+                                            ),
+                                        ])
                                     ),
                                 ])
                             ),
