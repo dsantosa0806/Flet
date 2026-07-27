@@ -28,6 +28,7 @@ CORES_ABAS = {
     "Cadastro Erros": "C62828",
     "Varredura Processos": "5D4037",
     "Tarefas Erros": "C62828",
+    "Defesas": "6A1B9A",
 }
 
 
@@ -422,6 +423,59 @@ def montar_cadastro_sucessos(
     return pd.DataFrame(linhas, columns=COLUNAS_CADASTRO_SUCESSOS + colunas_extras)
 
 
+COLUNAS_DEFESAS = [
+    "NUP",
+    "DEFESA_PROTOCOLO",
+    "DEFESA_JULGAMENTO",
+    "DEFESA_CIENCIA",
+]
+
+
+def montar_defesas(cadastro_sucessos: Optional[pd.DataFrame]) -> pd.DataFrame:
+    """Monta a aba Defesas somente com cadastros concluídos com sucesso.
+
+    A existência de defesa é determinada pelo preenchimento de
+    ``DEFESA_PROTOCOLO``. Como a validação do cadastro exige as três datas
+    quando há defesa, julgamento e ciência são preservados no mesmo registro.
+    """
+    df = _df(cadastro_sucessos).reset_index(drop=True)
+    if df.empty:
+        return pd.DataFrame(columns=COLUNAS_DEFESAS)
+
+    mapa = _mapa_colunas(df)
+    coluna_nup = (
+        mapa.get(_normalizar_nome_coluna("NUP Sapiens"))
+        or mapa.get(_normalizar_nome_coluna("NUP"))
+    )
+    coluna_protocolo = mapa.get(_normalizar_nome_coluna("DEFESA_PROTOCOLO"))
+    coluna_julgamento = mapa.get(_normalizar_nome_coluna("DEFESA_JULGAMENTO"))
+    coluna_ciencia = mapa.get(_normalizar_nome_coluna("DEFESA_CIENCIA"))
+
+    if coluna_protocolo is None:
+        return pd.DataFrame(columns=COLUNAS_DEFESAS)
+
+    linhas: List[Dict[str, Any]] = []
+    for _, registro in df.iterrows():
+        protocolo = registro.get(coluna_protocolo, "")
+        if not _valor_preenchido(protocolo):
+            continue
+
+        linhas.append(
+            {
+                "NUP": registro.get(coluna_nup, "") if coluna_nup else "",
+                "DEFESA_PROTOCOLO": _converter_data_para_excel(protocolo),
+                "DEFESA_JULGAMENTO": _converter_data_para_excel(
+                    registro.get(coluna_julgamento, "") if coluna_julgamento else ""
+                ),
+                "DEFESA_CIENCIA": _converter_data_para_excel(
+                    registro.get(coluna_ciencia, "") if coluna_ciencia else ""
+                ),
+            }
+        )
+
+    return pd.DataFrame(linhas, columns=COLUNAS_DEFESAS)
+
+
 
 def exportar_planilha_classificada(
     caminho_saida: Path | str,
@@ -571,6 +625,17 @@ def _gravar_abas_resultado(
                         for linha_idx in range(2, ws.max_row + 1):
                             ws.cell(linha_idx, coluna_idx).number_format = "dd/mm/yyyy"
 
+            if nome == "Defesas" and ws.max_row >= 2:
+                for coluna_idx in range(1, ws.max_column + 1):
+                    cabecalho = str(ws.cell(1, coluna_idx).value or "")
+                    if cabecalho in {
+                        "DEFESA_PROTOCOLO",
+                        "DEFESA_JULGAMENTO",
+                        "DEFESA_CIENCIA",
+                    }:
+                        for linha_idx in range(2, ws.max_row + 1):
+                            ws.cell(linha_idx, coluna_idx).number_format = "dd/mm/yyyy"
+
         if "Resumo" in writer.sheets:
             ws_resumo = writer.sheets["Resumo"]
             ws_resumo.column_dimensions["A"].width = 42
@@ -640,6 +705,8 @@ def exportar_resultado_integrado(
         _df(resultado_cadastro.get("sucessos")),
     )
 
+    defesas = montar_defesas(cadastro_sucessos)
+
     auxiliares = {
         "Cadastro Sucessos": cadastro_sucessos,
         "Cadastro Erros": _df(resultado_cadastro.get("erros")),
@@ -647,6 +714,7 @@ def exportar_resultado_integrado(
         "Varredura IDs": _df(resultado_varredura.get("ids")),
         "Tarefas Sucessos": _df(resultado_lancamento.get("sucessos")),
         "Tarefas Erros": _df(resultado_lancamento.get("erros")),
+        "Defesas": defesas,
     }
     abas.update(auxiliares)
 
@@ -663,6 +731,7 @@ def exportar_resultado_integrado(
         ABA_PENDENTE,
         "Varredura Processos",
         "Tarefas Erros",
+        "Defesas",
     ]
     abas_resumidas = {
         nome: abas.get(nome, pd.DataFrame())
