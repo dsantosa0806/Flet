@@ -205,40 +205,148 @@ def carregar_token_de_arquivo() -> Optional[str]:
     return token if token and token_valido(token) else None
 
 
-
 # ======================== COOKIES (SELENIUM) =======================
-def store_cookies(navegador, directory: str = COOKIES_DIR, filename: str = COOKIES_FILE) -> None:
-    """Persiste cookies do automation para agilizar próximas execuções."""
+def store_cookies(
+    navegador,
+    directory: str = COOKIES_DIR,
+    filename: str = COOKIES_FILE,
+) -> None:
+    """
+    Salva cookies de forma atômica para evitar arquivos vazios
+    ou parcialmente gravados.
+    """
     os.makedirs(directory, exist_ok=True)
+
     caminho = os.path.join(directory, filename)
-    with open(caminho, "w", encoding="utf-8") as f:
-        json.dump(navegador.get_cookies(), f, ensure_ascii=False, indent=2)
+    caminho_temporario = caminho + ".tmp"
+
+    cookies = navegador.get_cookies()
+
+    with open(
+        caminho_temporario,
+        "w",
+        encoding="utf-8",
+    ) as arquivo:
+        json.dump(
+            cookies,
+            arquivo,
+            ensure_ascii=False,
+            indent=2,
+        )
+        arquivo.flush()
+
+        try:
+            os.fsync(arquivo.fileno())
+        except Exception:
+            pass
+
+    os.replace(caminho_temporario, caminho)
+
     print(f"🍪 Cookies salvos em: {caminho}")
 
 
-def load_cookies(navegador, directory: str = COOKIES_DIR, filename: str = COOKIES_FILE) -> List[dict]:
-    """Carrega cookies (se existirem) e injeta no automation."""
+def load_cookies(
+    navegador,
+    directory: str = COOKIES_DIR,
+    filename: str = COOKIES_FILE,
+) -> List[dict]:
+    """
+    Carrega cookies persistidos e os injeta no navegador.
+
+    Arquivos vazios ou corrompidos são renomeados para diagnóstico,
+    permitindo que o login continue normalmente.
+    """
     caminho = os.path.join(directory, filename)
+
     if not os.path.exists(caminho):
-        print("ℹ️  Arquivo de cookies não encontrado (login pode ser necessário).")
+        print("ℹ️ Arquivo de cookies não encontrado. Login pode ser necessário.")
         return []
-    with open(caminho, "r", encoding="utf-8") as f:
-        cookies = json.load(f)
+
+    try:
+        if os.path.getsize(caminho) == 0:
+            raise ValueError("O arquivo de cookies está vazio.")
+
+        with open(caminho, "r", encoding="utf-8-sig") as arquivo:
+            cookies = json.load(arquivo)
+
+        if not isinstance(cookies, list):
+            raise ValueError(
+                "Estrutura inválida: o JSON de cookies deveria conter uma lista."
+            )
+
+    except (json.JSONDecodeError, ValueError, OSError) as ex:
+        print(f"⚠️ Arquivo de cookies inválido: {ex}")
+
+        try:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            caminho_corrompido = (
+                caminho + f".corrompido_{timestamp}"
+            )
+            os.replace(caminho, caminho_corrompido)
+
+            print(
+                "🗂️ Arquivo inválido preservado em: "
+                f"{caminho_corrompido}"
+            )
+        except Exception as erro_backup:
+            print(
+                "⚠️ Não foi possível preservar o arquivo inválido: "
+                f"{erro_backup}"
+            )
+
+        print("🔐 O login continuará sem reaproveitar cookies.")
+        return []
 
     try:
         navegador.get(SUPERSAPIENS_URL_HOME)
     except Exception:
         pass
 
-    ok = 0
+    carregados = 0
+
     for cookie in cookies:
-        clean = {k: v for k, v in cookie.items() if k in {"name", "value", "domain", "path", "expiry", "secure"}}
+        if not isinstance(cookie, dict):
+            continue
+
+        cookie_limpo = {
+            chave: valor
+            for chave, valor in cookie.items()
+            if chave in {
+                "name",
+                "value",
+                "domain",
+                "path",
+                "expiry",
+                "secure",
+                "httpOnly",
+                "sameSite",
+            }
+            and valor is not None
+        }
+
+        if "expiry" in cookie_limpo:
+            try:
+                cookie_limpo["expiry"] = int(cookie_limpo["expiry"])
+            except (TypeError, ValueError):
+                cookie_limpo.pop("expiry", None)
+
+        if cookie_limpo.get("sameSite") not in {
+            "Strict",
+            "Lax",
+            "None",
+        }:
+            cookie_limpo.pop("sameSite", None)
+
         try:
-            navegador.add_cookie(clean)
-            ok += 1
+            navegador.add_cookie(cookie_limpo)
+            carregados += 1
         except Exception:
             continue
-    print(f"✅ Cookies carregados ({ok}/{len(cookies)}).")
+
+    print(
+        f"✅ Cookies carregados: {carregados}/{len(cookies)}."
+    )
+
     return cookies
 
 
