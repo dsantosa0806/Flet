@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import threading
 import traceback
+import uuid
 from collections import deque
 from datetime import datetime
 from typing import Any, Dict
@@ -22,6 +23,8 @@ from navegador.login_super_sapiens import (
     parar_refresh_token_periodico,
     refresh_token_periodicamente,
 )
+from services.integracao.database import RepositorioNupsCadastrados
+from services.integracao.paths import garantir_estrutura
 from requests_data.requisicao_sapiens_divida_cadastro import (
     COLUNAS_LOG,
     COLUNAS_MOLDE_DIVIDA,
@@ -49,6 +52,54 @@ from requests_data.requisicao_sapiens_divida_lancamento import (
 )
 from utils.open_dir_downloads import abrir_pasta_exportacao
 from utils.popups import mostrar_alerta
+
+
+# ==========================================================
+# PERSISTÊNCIA COMPARTILHADA DE NUPS CADASTRADOS
+# ==========================================================
+def persistir_nups_cadastrados_solo(
+    resultado: Dict[str, Any],
+    execucao_id: str,
+) -> Dict[str, Any]:
+    """
+    Persiste no mesmo banco do Cadastramento Integrado somente os créditos
+    efetivamente criados com sucesso pelo módulo de cadastro isolado.
+
+    O método do repositório é idempotente: um NUP já existente não deve gerar
+    novo registro. Qualquer falha de persistência é propagada para que a tela
+    gere o XLSX de erro e não esconda uma possível divergência entre o Sapiens
+    e o banco local.
+    """
+    sucessos = resultado.get("sucessos", pd.DataFrame())
+
+    if not isinstance(sucessos, pd.DataFrame) or sucessos.empty:
+        return {
+            "recebidos": 0,
+            "inseridos": 0,
+            "ja_existentes": 0,
+            "execucao_id": execucao_id,
+        }
+
+    garantir_estrutura()
+    repositorio = RepositorioNupsCadastrados()
+    registros = sucessos.to_dict("records")
+    insercao = repositorio.inserir_sucessos(
+        registros,
+        execucao_id=execucao_id,
+    )
+
+    if not isinstance(insercao, dict):
+        insercao = {}
+
+    return {
+        "recebidos": len(registros),
+        "inseridos": int(insercao.get("inseridos", 0) or 0),
+        "ja_existentes": int(
+            insercao.get("ja_existentes", insercao.get("ignorados", 0)) or 0
+        ),
+        "execucao_id": execucao_id,
+        **insercao,
+    }
 
 
 # ==========================================================
@@ -1495,6 +1546,34 @@ def aba_admin_sapiens_divida(
                     confirmacao_dia_atipico_lancamento=bool(confirmacao_dia_atipico),
                 )
                 estado["resultado"] = resultado
+
+                # Usa o mesmo repositório do Cadastramento Integrado. A
+                # persistência ocorre somente após o backend confirmar a criação
+                # do crédito e considera exclusivamente resultado["sucessos"].
+                execucao_id_banco = (
+                    f"CADASTRO_SAPIENS_SOLO-{uuid.uuid4()}"
+                )
+                try:
+                    persistencia_nups = persistir_nups_cadastrados_solo(
+                        resultado=resultado,
+                        execucao_id=execucao_id_banco,
+                    )
+                except Exception as ex_persistencia:
+                    raise RuntimeError(
+                        "Os créditos foram processados pelo Sapiens, mas não foi "
+                        "possível atualizar o banco local de NUPs cadastrados. "
+                        "O XLSX será preservado para conferência. Erro: "
+                        f"{ex_persistencia}"
+                    ) from ex_persistencia
+
+                resultado["persistencia_nups"] = persistencia_nups
+                adicionar_log(
+                    "🗃️ Banco local de NUPs atualizado. "
+                    f"Sucessos recebidos: {persistencia_nups.get('recebidos', 0)} | "
+                    f"Inseridos: {persistencia_nups.get('inseridos', 0)} | "
+                    f"Já existentes: {persistencia_nups.get('ja_existentes', 0)} | "
+                    f"Execução: {execucao_id_banco}."
+                )
 
                 ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
                 pasta_saida = os.path.join(
