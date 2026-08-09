@@ -149,7 +149,7 @@ def _headers_ajax(
 def inicializar_tela_registro_pagamento(
     session: requests.Session,
     log: LogFn = None,
-    timeout: int = 60,
+    timeout: int = 300,
 ) -> None:
     """
     Inicializa/valida a tela real usada pelo SIOR para Registro de Pagamento.
