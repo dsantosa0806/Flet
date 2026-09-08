@@ -3,6 +3,7 @@ import os
 import json
 import base64
 import time
+import re
 from datetime import datetime, timezone
 from typing import Callable, List, Optional, Tuple
 
@@ -29,6 +30,7 @@ HEADLESS_DEFAULT: bool = os.getenv("SS_HEADLESS", "0") in {"1", "true", "True"}
 # Janela de segurança do token
 SKEW_SECONDS: int = int(os.getenv("SS_TOKEN_SKEW", "200"))
 MIN_TTL_SECONDS: int = int(os.getenv("SS_MIN_TTL_SECONDS", "0"))
+TOKEN_DEBUG: bool = os.getenv("SS_TOKEN_DEBUG", "1") in {"1", "true", "True", "sim", "SIM"}
 
 # URLs principais
 SUPERSAPIENS_URL_HOME: str = "https://supersapiens.agu.gov.br/"
@@ -101,8 +103,48 @@ def encerrar_navegadores_super_sapiens(log=None) -> int:
 
 # ========================== JWT / TOKEN ==========================
 def _parece_jwt(token: str) -> bool:
-    """Verificação leve para formato de JWT."""
-    return isinstance(token, str) and token.startswith("eyJ") and len(token.split(".")) == 3
+    """Verificação leve para formato de JWT assinado (3 segmentos)."""
+    if not isinstance(token, str):
+        return False
+    token = token.strip()
+    partes = token.split(".")
+    return token.startswith("eyJ") and len(partes) == 3 and all(partes)
+
+
+def _debug_token(mensagem: str) -> None:
+    """Log de depuração sem expor o conteúdo do JWT."""
+    if TOKEN_DEBUG:
+        print(f"🔎 [TOKEN] {mensagem}")
+
+
+def _diagnosticar_token(token: Optional[str], origem: str) -> bool:
+    """Registra somente metadados seguros do token e informa se ele é válido."""
+    if not token:
+        _debug_token(f"{origem}: nenhum token localizado.")
+        return False
+
+    if not isinstance(token, str):
+        _debug_token(f"{origem}: candidato com tipo inesperado: {type(token).__name__}.")
+        return False
+
+    token = token.strip()
+    partes = token.split(".")
+    payload = _jwt_payload(token) if len(partes) == 3 else None
+    exp = payload.get("exp") if isinstance(payload, dict) else None
+    iat = payload.get("iat") if isinstance(payload, dict) else None
+
+    ttl = None
+    if isinstance(exp, (int, float)):
+        ttl = int(exp - datetime.now(tz=timezone.utc).timestamp())
+
+    formato = _parece_jwt(token)
+    valido = token_valido(token) if formato else False
+    _debug_token(
+        f"{origem}: candidato encontrado | tamanho={len(token)} | segmentos={len(partes)} | "
+        f"formato_jwt={formato} | payload_ok={isinstance(payload, dict)} | "
+        f"iat={iat} | exp={exp} | ttl_s={ttl} | valido={valido}."
+    )
+    return valido
 
 
 def _b64url_decode(data: str) -> bytes:
@@ -157,6 +199,7 @@ def _token_path() -> str:
 def salvar_token_em_arquivo(token: str) -> None:
     """Salva o token e os metadados de forma atômica em token.json."""
     if not _parece_jwt(token):
+        _debug_token("salvar_token_em_arquivo: o valor recebido não possui formato JWT; gravação cancelada.")
         return
 
     exp, iat = _jwt_exp_and_iat(token)
@@ -170,14 +213,27 @@ def salvar_token_em_arquivo(token: str) -> None:
 
     caminho = _token_path()
     temporario = caminho + ".tmp"
-    with open(temporario, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except Exception:
-            pass
-    os.replace(temporario, caminho)
+    _debug_token(f"Persistindo token em: {caminho}")
+    try:
+        with open(temporario, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        os.replace(temporario, caminho)
+    except Exception as ex:
+        _debug_token(f"Falha física ao gravar token.json: {type(ex).__name__}: {ex}")
+        raise
+
+    # Confirma imediatamente que o arquivo pode ser lido e contém o mesmo JWT.
+    token_lido = carregar_token_bruto_de_arquivo()
+    if token_lido != token:
+        raise RuntimeError(
+            f"JWT foi capturado, mas a persistência em {caminho} não pôde ser confirmada."
+        )
+    _debug_token(f"token.json salvo e relido com sucesso. exp={exp} | iat={iat}.")
 
 
 def carregar_token_bruto_de_arquivo() -> Optional[str]:
@@ -205,232 +261,401 @@ def carregar_token_de_arquivo() -> Optional[str]:
     return token if token and token_valido(token) else None
 
 
+
 # ======================== COOKIES (SELENIUM) =======================
-def store_cookies(
-    navegador,
-    directory: str = COOKIES_DIR,
-    filename: str = COOKIES_FILE,
-) -> None:
-    """
-    Salva cookies de forma atômica para evitar arquivos vazios
-    ou parcialmente gravados.
-    """
+def store_cookies(navegador, directory: str = COOKIES_DIR, filename: str = COOKIES_FILE) -> None:
+    """Persiste cookies do automation para agilizar próximas execuções."""
     os.makedirs(directory, exist_ok=True)
-
     caminho = os.path.join(directory, filename)
-    caminho_temporario = caminho + ".tmp"
-
-    cookies = navegador.get_cookies()
-
-    with open(
-        caminho_temporario,
-        "w",
-        encoding="utf-8",
-    ) as arquivo:
-        json.dump(
-            cookies,
-            arquivo,
-            ensure_ascii=False,
-            indent=2,
-        )
-        arquivo.flush()
-
-        try:
-            os.fsync(arquivo.fileno())
-        except Exception:
-            pass
-
-    os.replace(caminho_temporario, caminho)
-
+    with open(caminho, "w", encoding="utf-8") as f:
+        json.dump(navegador.get_cookies(), f, ensure_ascii=False, indent=2)
     print(f"🍪 Cookies salvos em: {caminho}")
 
 
-def load_cookies(
-    navegador,
-    directory: str = COOKIES_DIR,
-    filename: str = COOKIES_FILE,
-) -> List[dict]:
-    """
-    Carrega cookies persistidos e os injeta no navegador.
-
-    Arquivos vazios ou corrompidos são renomeados para diagnóstico,
-    permitindo que o login continue normalmente.
-    """
+def load_cookies(navegador, directory: str = COOKIES_DIR, filename: str = COOKIES_FILE) -> List[dict]:
+    """Carrega cookies (se existirem) e injeta no automation."""
     caminho = os.path.join(directory, filename)
-
     if not os.path.exists(caminho):
-        print("ℹ️ Arquivo de cookies não encontrado. Login pode ser necessário.")
+        print("ℹ️  Arquivo de cookies não encontrado (login pode ser necessário).")
         return []
-
-    try:
-        if os.path.getsize(caminho) == 0:
-            raise ValueError("O arquivo de cookies está vazio.")
-
-        with open(caminho, "r", encoding="utf-8-sig") as arquivo:
-            cookies = json.load(arquivo)
-
-        if not isinstance(cookies, list):
-            raise ValueError(
-                "Estrutura inválida: o JSON de cookies deveria conter uma lista."
-            )
-
-    except (json.JSONDecodeError, ValueError, OSError) as ex:
-        print(f"⚠️ Arquivo de cookies inválido: {ex}")
-
-        try:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            caminho_corrompido = (
-                caminho + f".corrompido_{timestamp}"
-            )
-            os.replace(caminho, caminho_corrompido)
-
-            print(
-                "🗂️ Arquivo inválido preservado em: "
-                f"{caminho_corrompido}"
-            )
-        except Exception as erro_backup:
-            print(
-                "⚠️ Não foi possível preservar o arquivo inválido: "
-                f"{erro_backup}"
-            )
-
-        print("🔐 O login continuará sem reaproveitar cookies.")
-        return []
+    with open(caminho, "r", encoding="utf-8") as f:
+        cookies = json.load(f)
 
     try:
         navegador.get(SUPERSAPIENS_URL_HOME)
     except Exception:
         pass
 
-    carregados = 0
-
+    ok = 0
     for cookie in cookies:
-        if not isinstance(cookie, dict):
-            continue
-
-        cookie_limpo = {
-            chave: valor
-            for chave, valor in cookie.items()
-            if chave in {
-                "name",
-                "value",
-                "domain",
-                "path",
-                "expiry",
-                "secure",
-                "httpOnly",
-                "sameSite",
-            }
-            and valor is not None
-        }
-
-        if "expiry" in cookie_limpo:
-            try:
-                cookie_limpo["expiry"] = int(cookie_limpo["expiry"])
-            except (TypeError, ValueError):
-                cookie_limpo.pop("expiry", None)
-
-        if cookie_limpo.get("sameSite") not in {
-            "Strict",
-            "Lax",
-            "None",
-        }:
-            cookie_limpo.pop("sameSite", None)
-
+        clean = {k: v for k, v in cookie.items() if k in {"name", "value", "domain", "path", "expiry", "secure"}}
         try:
-            navegador.add_cookie(cookie_limpo)
-            carregados += 1
+            navegador.add_cookie(clean)
+            ok += 1
         except Exception:
             continue
-
-    print(
-        f"✅ Cookies carregados: {carregados}/{len(cookies)}."
-    )
-
+    print(f"✅ Cookies carregados ({ok}/{len(cookies)}).")
     return cookies
 
 
 # ======================= EXTRAÇÃO DO JWT (WEB) =======================
-def _extrair_jwt_de_texto(texto: str) -> Optional[str]:
-    """Tenta localizar um JWT em um texto bruto (JSON/string)."""
+def _url_super_sapiens(url: str) -> bool:
+    """Retorna True quando a página atual pertence ao frontend do Super Sapiens."""
+    try:
+        url = str(url or "").strip().lower()
+        return url.startswith("https://supersapiens.agu.gov.br")
+    except Exception:
+        return False
+
+
+def extrair_token_local_storage(navegador) -> Optional[str]:
+    """
+    Fonte prioritária de JWT no frontend atual do Super Sapiens.
+
+    O frontend mantém atualmente as chaves ``token``, ``exp`` e ``timestamp``
+    no localStorage da origem https://supersapiens.agu.gov.br. A leitura é feita
+    diretamente nessa chave para evitar depender da varredura genérica de todo
+    o storage.
+    """
+    try:
+        url_atual = navegador.current_url or ""
+    except Exception as ex:
+        _debug_token(
+            "localStorage['token']: não foi possível identificar a URL atual: "
+            f"{type(ex).__name__}: {ex}"
+        )
+        return None
+
+    if not _url_super_sapiens(url_atual):
+        _debug_token(
+            "localStorage['token']: origem ainda não é o Super Sapiens | "
+            f"URL={url_atual}"
+        )
+        return None
+
+    try:
+        dados = navegador.execute_script(
+            """
+            return {
+                token: window.localStorage.getItem('token'),
+                exp: window.localStorage.getItem('exp'),
+                timestamp: window.localStorage.getItem('timestamp'),
+                version: window.localStorage.getItem('version'),
+                loginType: window.localStorage.getItem('loginType')
+            };
+            """
+        ) or {}
+    except Exception as ex:
+        _debug_token(
+            "localStorage['token']: erro de leitura | "
+            f"{type(ex).__name__}: {ex}"
+        )
+        return None
+
+    token = dados.get("token")
+    exp_storage = dados.get("exp")
+    timestamp_storage = dados.get("timestamp")
+    versao = dados.get("version")
+    login_type = dados.get("loginType")
+
+    _debug_token(
+        "localStorage direto | "
+        f"token_presente={bool(token)} | exp_storage={exp_storage} | "
+        f"timestamp_storage={timestamp_storage} | version={versao} | "
+        f"loginType={login_type}"
+    )
+
+    if not token:
+        return None
+
+    candidato = _normalizar_candidato_token(str(token))
+    if not candidato:
+        # O valor pode eventualmente vir serializado dentro de uma string JSON.
+        candidato = _extrair_jwt_de_texto(str(token))
+
+    if candidato:
+        _diagnosticar_token(candidato, "localStorage['token']")
+        return candidato
+
+    _debug_token(
+        "localStorage['token']: valor encontrado, mas não possui formato JWT válido."
+    )
+    return None
+
+
+def aguardar_token_local_storage(
+    navegador,
+    timeout: float = 30.0,
+    intervalo: float = 1.0,
+) -> Optional[str]:
+    """
+    Aguarda o navegador retornar à origem do Super Sapiens e a chave
+    localStorage['token'] receber um JWT válido.
+
+    Isso evita a condição de corrida em que o login GOV.BR já terminou
+    visualmente, mas o Angular ainda não persistiu o token.
+    """
+    inicio = time.monotonic()
+    ultima_url = None
+    tentativa = 0
+
+    while (time.monotonic() - inicio) < max(float(timeout), 0.1):
+        tentativa += 1
+        try:
+            url_atual = navegador.current_url or ""
+        except Exception:
+            url_atual = ""
+
+        if url_atual != ultima_url:
+            _debug_token(
+                f"Aguardando JWT no localStorage | tentativa={tentativa} | URL={url_atual}"
+            )
+            ultima_url = url_atual
+
+        if _url_super_sapiens(url_atual):
+            token = extrair_token_local_storage(navegador)
+            if token and token_valido(token):
+                _debug_token(
+                    "JWT válido localizado diretamente em localStorage['token']."
+                )
+                return token
+
+            if token:
+                _debug_token(
+                    "localStorage['token'] já existe, mas ainda não passou na validação."
+                )
+
+        time.sleep(max(float(intervalo), 0.1))
+
+    _debug_token(
+        f"Timeout de {timeout}s aguardando JWT válido em localStorage['token']."
+    )
+    return None
+
+def _normalizar_candidato_token(valor) -> Optional[str]:
+    if not isinstance(valor, str):
+        return None
+    candidato = valor.strip().strip('"').strip("'").strip()
+    if candidato.lower().startswith("bearer "):
+        candidato = candidato.split(" ", 1)[1].strip()
+    return candidato if _parece_jwt(candidato) else None
+
+
+def _extrair_jwt_de_objeto(obj, profundidade: int = 0) -> Optional[str]:
+    """Busca recursivamente JWT em JSON/listas, inclusive em estruturas aninhadas."""
+    if profundidade > 8:
+        return None
+
+    if isinstance(obj, str):
+        direto = _normalizar_candidato_token(obj)
+        if direto:
+            return direto
+        return _extrair_jwt_de_texto(obj, tentar_json=False)
+
+    if isinstance(obj, dict):
+        chaves_prioritarias = (
+            "access_token", "accessToken", "token", "jwt", "id_token", "idToken",
+            "Authorization", "authorization", "auth._token.local", "auth.token",
+        )
+        for chave in chaves_prioritarias:
+            if chave in obj:
+                token = _extrair_jwt_de_objeto(obj.get(chave), profundidade + 1)
+                if token:
+                    return token
+        for valor in obj.values():
+            token = _extrair_jwt_de_objeto(valor, profundidade + 1)
+            if token:
+                return token
+
+    if isinstance(obj, (list, tuple)):
+        for valor in obj:
+            token = _extrair_jwt_de_objeto(valor, profundidade + 1)
+            if token:
+                return token
+
+    return None
+
+
+def _extrair_jwt_de_texto(texto: str, tentar_json: bool = True) -> Optional[str]:
+    """
+    Localiza JWT em texto bruto de forma tolerante a:
+      - prefixo Bearer;
+      - JSON com espaços;
+      - JSON aninhado;
+      - JWT embutido em strings maiores.
+    """
     if not isinstance(texto, str):
         return None
-    if _parece_jwt(texto):
-        return texto
-    # chaves comuns onde o token pode aparecer serializado
-    for chave in ("access_token", "token", "jwt", "id_token", "Authorization", "auth._token.local", "auth.token"):
-        marcador = f'"{chave}":"'
-        if marcador in texto:
-            pedaco = texto.split(marcador, 1)[-1]
-            candidato = pedaco.split('"', 1)[0]
-            if _parece_jwt(candidato):
-                return candidato
+
+    texto = texto.strip()
+    direto = _normalizar_candidato_token(texto)
+    if direto:
+        return direto
+
+    if tentar_json and texto and texto[0] in "{[\"":
+        try:
+            obj = json.loads(texto)
+            token = _extrair_jwt_de_objeto(obj)
+            if token:
+                return token
+        except Exception:
+            pass
+
+    # Captura genérica: JWT assinado costuma possuir três segmentos base64url.
+    match = re.search(r"(?:Bearer\s+)?(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)", texto, flags=re.I)
+    if match:
+        candidato = match.group(1).strip()
+        if _parece_jwt(candidato):
+            return candidato
+
+    # Chaves conhecidas, aceitando espaços ao redor de ':' e valores Bearer.
+    chaves = (
+        "access_token", "accessToken", "token", "jwt", "id_token", "idToken",
+        "Authorization", "authorization", "auth._token.local", "auth.token",
+    )
+    for chave in chaves:
+        padrao = rf'["\']{re.escape(chave)}["\']\s*:\s*["\'](?:Bearer\s+)?(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)'
+        match = re.search(padrao, texto, flags=re.I)
+        if match and _parece_jwt(match.group(1)):
+            return match.group(1)
+
     return None
+
+
+def _extrair_jwt_dos_logs_rede(navegador) -> Optional[str]:
+    """Procura Authorization: Bearer <JWT> nos eventos de rede do Chrome."""
+    try:
+        entradas = navegador.get_log("performance")
+    except Exception as ex:
+        _debug_token(f"Logs de rede indisponíveis: {type(ex).__name__}: {ex}")
+        return None
+
+    _debug_token(f"Analisando {len(entradas)} evento(s) de rede do Chrome.")
+    for entrada in reversed(entradas):
+        try:
+            envelope = json.loads(entrada.get("message", "{}"))
+            mensagem = envelope.get("message", {})
+            metodo = mensagem.get("method")
+            params = mensagem.get("params", {})
+
+            headers = {}
+            if metodo == "Network.requestWillBeSent":
+                headers = (params.get("request") or {}).get("headers") or {}
+            elif metodo in {"Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo"}:
+                headers = params.get("headers") or {}
+            else:
+                continue
+
+            for nome, valor in headers.items():
+                if str(nome).lower() == "authorization":
+                    token = _extrair_jwt_de_texto(str(valor))
+                    if token:
+                        _debug_token("JWT localizado no header Authorization de uma requisição do navegador.")
+                        return token
+        except Exception:
+            continue
+    return None
+
+
+def _diagnosticar_estado_navegador(navegador) -> None:
+    if not TOKEN_DEBUG:
+        return
+    try:
+        url = navegador.current_url or ""
+    except Exception as ex:
+        url = f"<erro: {ex}>"
+
+    try:
+        cookies = navegador.get_cookies() or []
+        nomes_cookies = sorted({str(c.get("name", "")) for c in cookies if c.get("name")})
+    except Exception:
+        nomes_cookies = []
+
+    try:
+        info = navegador.execute_script("""
+            return {
+              localKeys: Object.keys(localStorage || {}),
+              sessionKeys: Object.keys(sessionStorage || {}),
+              readyState: document.readyState,
+              title: document.title
+            };
+        """) or {}
+    except Exception as ex:
+        info = {"erro_storage": str(ex)}
+
+    _debug_token(f"URL atual: {url}")
+    _debug_token(f"Cookies presentes ({len(nomes_cookies)}): {nomes_cookies}")
+    _debug_token(f"Storage/DOM: {info}")
 
 
 def extrair_bearer_do_navegador(navegador, cookies: List[dict]) -> Optional[str]:
     """
-    Captura o JWT a partir de:
-      1) cookies conhecidos; 2) localStorage/sessionStorage; 3) variáveis globais comuns.
+    Captura o JWT na seguinte ordem:
+      1) localStorage["token"] diretamente (fonte principal atual);
+      2) cookies;
+      3) varredura de localStorage/sessionStorage;
+      4) variáveis globais conhecidas;
+      5) headers Authorization observados na rede do Chrome.
     """
+    # 1) Fonte principal observada no frontend atual do Super Sapiens.
+    candidato_direto = extrair_token_local_storage(navegador)
+    if candidato_direto:
+        return candidato_direto
+
     suspeitos = {
-        "Authorization", "authorization", "token", "access_token", "id_token",
-        "ssoGovBr", "SSOGOVBR", "supersapiens_token", "auth._token.local", "auth.token",
+        "Authorization", "authorization", "token", "access_token", "accessToken", "id_token",
+        "idToken", "ssoGovBr", "SSOGOVBR", "supersapiens_token", "auth._token.local", "auth.token",
     }
 
-    # 1) cookies
+    # 2) cookies
     for c in cookies or []:
         valor = c.get("value", "")
-        nome  = c.get("name", "")
-        if nome in suspeitos and _parece_jwt(valor):
-            return valor
-        if isinstance(valor, str) and valor.lower().startswith("bearer "):
-            possivel = valor.split(" ", 1)[1].strip()
-            if _parece_jwt(possivel):
-                return possivel
-        if _parece_jwt(valor):
-            return valor
+        nome = c.get("name", "")
+        if nome in suspeitos:
+            candidato = _extrair_jwt_de_texto(str(valor))
+            if candidato:
+                _debug_token(f"JWT localizado no cookie '{nome}'.")
+                return candidato
+        candidato = _extrair_jwt_de_texto(str(valor))
+        if candidato:
+            _debug_token(f"JWT localizado em cookie não padronizado '{nome}'.")
+            return candidato
 
-    # 2) local/sessionStorage + globais
+    # 3/4) local/sessionStorage + globais
     try:
-        raw = navegador.execute_script("""
+        store = navegador.execute_script("""
           const out = { localStorage:{}, sessionStorage:{}, globals:{} };
           for (let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); out.localStorage[k]=localStorage.getItem(k); }
           for (let i=0;i<sessionStorage.length;i++){ const k=sessionStorage.key(i); out.sessionStorage[k]=sessionStorage.getItem(k); }
-          out.globals.__env = (window.__env ? JSON.stringify(window.__env) : null);
-          out.globals.__APP_STATE = (window.__APP_STATE ? JSON.stringify(window.__APP_STATE) : null);
-          return JSON.stringify(out);
-        """)
-        store = json.loads(raw)
-    except Exception:
+          out.globals.__env = (window.__env ? window.__env : null);
+          out.globals.__APP_STATE = (window.__APP_STATE ? window.__APP_STATE : null);
+          return out;
+        """) or {"localStorage": {}, "sessionStorage": {}, "globals": {}}
+    except Exception as ex:
+        _debug_token(f"Falha ao ler storages do navegador: {type(ex).__name__}: {ex}")
         store = {"localStorage": {}, "sessionStorage": {}, "globals": {}}
 
-    def _probe(dct: dict) -> Optional[str]:
-        for v in (dct or {}).values():
-            if not isinstance(v, str):
-                continue
-            if v.lower().startswith("bearer "):
-                vv = v.split(" ", 1)[1].strip()
-                if _parece_jwt(vv):
-                    return vv
-            if _parece_jwt(v):
-                return v
-            cand = _extrair_jwt_de_texto(v)
-            if cand:
-                return cand
-        return None
+    for origem in ("localStorage", "sessionStorage"):
+        dct = store.get(origem) or {}
+        _debug_token(f"{origem}: chaves encontradas={list(dct.keys())}")
+        for chave, valor in dct.items():
+            candidato = _extrair_jwt_de_objeto(valor)
+            if candidato:
+                _debug_token(f"JWT localizado em {origem}['{chave}'].")
+                return candidato
 
-    token = _probe(store.get("localStorage")) or _probe(store.get("sessionStorage"))
-    if token:
-        return token
+    for chave, valor in (store.get("globals") or {}).items():
+        candidato = _extrair_jwt_de_objeto(valor)
+        if candidato:
+            _debug_token(f"JWT localizado em window.{chave}.")
+            return candidato
 
-    for g in ("__env", "__APP_STATE"):
-        gv = (store.get("globals") or {}).get(g)
-        if isinstance(gv, str):
-            cand = _extrair_jwt_de_texto(gv)
-            if cand:
-                return cand
+    # 5) rede - fallback quando o SPA mantém o token apenas em memória.
+    candidato = _extrair_jwt_dos_logs_rede(navegador)
+    if candidato:
+        return candidato
 
+    _debug_token("Nenhum JWT localizado em cookies, storages, globais ou logs de rede.")
     return None
 
 
@@ -448,6 +673,11 @@ def option_navegador(headless: bool = HEADLESS_DEFAULT):
     options.add_argument("--disable-infobars")
     options.add_argument("--disable-blink-features=AutomationControlled")
     options.add_argument("--use_subprocess")
+    # Necessário para diagnosticar/capturar Authorization: Bearer das requests do SPA.
+    try:
+        options.set_capability("goog:loggingPrefs", {"performance": "ALL", "browser": "ALL"})
+    except Exception:
+        pass
     return options
 
 
@@ -530,49 +760,131 @@ def login(navegador) -> int:
 
 def _force_login_and_extract(navegador) -> Optional[str]:
     """
-    Dispara o fluxo de login, salva cookies e tenta extrair o JWT.
-    Retorna o token (str) ou None.
+    Dispara o login GOV.BR e aguarda explicitamente o JWT novo no localStorage.
+
+    Ordem pós-login:
+      1) aguarda retorno à origem supersapiens.agu.gov.br;
+      2) acessa /apps/divida para estabilizar a SPA;
+      3) aguarda localStorage['token'] por até 30 s;
+      4) somente então usa cookies/storage genérico/rede como fallback;
+      5) salva cookies para reutilização futura.
     """
     print("🔐 Iniciando login GOV.BR (QR)…")
     ok = login(navegador)
     if ok != 0:
-        print("⚠️  login() não confirmou a área logada. Prosseguindo com tentativa de extração…")
+        print(
+            "⚠️  login() não confirmou a área logada. "
+            "Prosseguindo com a espera do retorno ao Super Sapiens…"
+        )
 
     try:
-        acessa_divida(navegador)
-        time.sleep(2)
-        navegador.refresh()
-        time.sleep(1.5)
+        url_atual = navegador.current_url or ""
     except Exception:
-        pass
+        url_atual = ""
+    _debug_token(f"URL imediatamente após login(): {url_atual}")
+
+    # A navegação explícita força a execução dentro da origem correta do storage.
+    try:
+        acessa_divida(navegador)
+    except Exception as ex:
+        _debug_token(
+            "Falha ao acessar /apps/divida após login: "
+            f"{type(ex).__name__}: {ex}"
+        )
+
+    token = aguardar_token_local_storage(
+        navegador,
+        timeout=30,
+        intervalo=1,
+    )
+
+    # Se o token ainda não apareceu, atualiza a SPA uma única vez e repete.
+    if not token:
+        try:
+            if _url_super_sapiens(navegador.current_url or ""):
+                _debug_token(
+                    "JWT não apareceu na primeira espera; atualizando /apps/divida uma vez."
+                )
+                navegador.refresh()
+                token = aguardar_token_local_storage(
+                    navegador,
+                    timeout=15,
+                    intervalo=1,
+                )
+        except Exception as ex:
+            _debug_token(
+                "Falha ao atualizar a SPA durante captura: "
+                f"{type(ex).__name__}: {ex}"
+            )
+
+    # Fallback compatível com versões futuras/anteriores do frontend.
+    if not token:
+        try:
+            cookies_atual = navegador.get_cookies()
+        except Exception:
+            cookies_atual = []
+
+        token = extrair_bearer_do_navegador(
+            navegador,
+            cookies_atual,
+        )
+        if token:
+            _diagnosticar_token(token, "fallback pós-login")
 
     try:
         store_cookies(navegador)
-    except Exception:
-        pass
+    except Exception as ex:
+        _debug_token(f"Falha ao salvar cookies: {type(ex).__name__}: {ex}")
 
-    try:
-        cookies_atual = navegador.get_cookies()
-    except Exception:
-        cookies_atual = []
+    if not token:
+        _diagnosticar_estado_navegador(navegador)
 
-    return extrair_bearer_do_navegador(navegador, cookies_atual)
+    return token
 
 
 # ======================= OBTENÇÃO DO TOKEN =======================
 def obter_token(forcar_novo: bool = False) -> str:
     """
-    Estratégia:
-      1) Usa token de arquivo, se ainda válido;
-      2) Abre Chrome (preferência visível para facilitar auth), injeta cookies e tenta extrair;
-      3) Se necessário, força login por QR, salva token e retorna.
-    """
-    # 1) Arquivo
-    token = None if forcar_novo else carregar_token_de_arquivo()
-    if token and token_valido(token):
-        return token
+    Obtém um JWT válido do Super Sapiens.
 
-    # 2) Navegador
+    Estratégia atual:
+      1) reutiliza token.json quando válido;
+      2) tenta recuperar a sessão já autenticada no Chrome;
+      3) prioriza localStorage['token'];
+      4) se necessário, executa login GOV.BR e aguarda o novo JWT;
+      5) persiste atomically em token.json e confirma a releitura antes de fechar.
+    """
+    _debug_token(
+        f"Iniciando obter_token(forcar_novo={forcar_novo}) | "
+        f"diretorio={COOKIES_DIR} | token_file={TOKEN_FILE} | skew={SKEW_SECONDS}s."
+    )
+
+    # =========================================================
+    # 1. TOKEN PERSISTIDO
+    # =========================================================
+    token_bruto = None if forcar_novo else carregar_token_bruto_de_arquivo()
+
+    if token_bruto:
+        if _diagnosticar_token(token_bruto, "token.json") and token_valido(token_bruto):
+            _debug_token("Token válido reaproveitado de token.json.")
+            return token_bruto
+
+        _debug_token(
+            "token.json existe, mas o JWT está inválido/expirado; "
+            "seguindo para recuperação pelo navegador."
+        )
+    else:
+        caminho = _token_path()
+        if os.path.exists(caminho):
+            _debug_token(
+                "token.json existe, porém o campo token não contém um JWT completo válido."
+            )
+        else:
+            _debug_token("token.json ainda não existe.")
+
+    # =========================================================
+    # 2. NAVEGADOR
+    # =========================================================
     headless = HEADLESS_DEFAULT
     if headless:
         print("ℹ️  Ativando automation visível para facilitar login.")
@@ -581,37 +893,121 @@ def obter_token(forcar_novo: bool = False) -> str:
     navegador = registrar_navegador_super_sapiens(
         webdriver.Chrome(options=option_navegador(headless))
     )
-    try:
-        acessa_home(navegador)
-        load_cookies(navegador)  # ok se não existir
 
-        # tenta popular storages do app
+    try:
+        try:
+            navegador.execute_cdp_cmd("Network.enable", {})
+            _debug_token("CDP Network habilitado para fallback de Authorization.")
+        except Exception as ex:
+            _debug_token(
+                "Não foi possível habilitar CDP Network: "
+                f"{type(ex).__name__}: {ex}"
+            )
+
+        # =====================================================
+        # 3. REAPROVEITAMENTO DA SESSÃO DO CHROME
+        # =====================================================
+        acessa_home(navegador)
+
+        try:
+            load_cookies(navegador)
+        except Exception as ex:
+            _debug_token(
+                f"Falha ao carregar cookies persistidos: {type(ex).__name__}: {ex}"
+            )
+
         try:
             acessa_divida(navegador)
-            time.sleep(2)
-            navegador.refresh()
-            time.sleep(1.5)
-        except Exception:
-            pass
+        except Exception as ex:
+            _debug_token(
+                f"Falha ao acessar /apps/divida: {type(ex).__name__}: {ex}"
+            )
 
-        # primeira tentativa de captura
-        token = extrair_bearer_do_navegador(navegador, navegador.get_cookies())
+        # Primeiro tenta a fonte determinística diretamente.
+        token = aguardar_token_local_storage(
+            navegador,
+            timeout=8,
+            intervalo=0.5,
+        )
 
-        # se não encontrou, força login
+        # Fallback genérico para sessão antiga/estrutura diferente.
+        if not token:
+            try:
+                cookies_atuais = navegador.get_cookies()
+            except Exception:
+                cookies_atuais = []
+
+            token = extrair_bearer_do_navegador(
+                navegador,
+                cookies_atuais,
+            )
+            _diagnosticar_token(token, "captura antes do login forçado")
+
         try:
             url_atual = navegador.current_url or ""
         except Exception:
             url_atual = ""
+        _debug_token(f"URL após tentativa de reaproveitamento: {url_atual}")
 
-        if (not token or not token_valido(token)) or ("/auth/login" in url_atual):
+        # =====================================================
+        # 4. LOGIN NOVO, SE NECESSÁRIO
+        # =====================================================
+        if (
+            not token
+            or not token_valido(token)
+            or "/auth/login" in url_atual
+            or not _url_super_sapiens(url_atual)
+        ):
             token = _force_login_and_extract(navegador)
 
-        if not token or not token_valido(token):
-            print("❌ Não foi possível capturar JWT após login.")
-            raise RuntimeError("Não foi possível obter um JWT válido (arquivo/cookies/login).")
+        # =====================================================
+        # 5. VALIDAÇÃO DO JWT CAPTURADO
+        # =====================================================
+        if not token:
+            _diagnosticar_estado_navegador(navegador)
+            raise RuntimeError(
+                "Login concluído, porém nenhum JWT foi localizado. "
+                "A chave localStorage['token'] não apresentou um JWT válido e "
+                "os fallbacks de cookies/storage/rede também falharam. "
+                "Consulte as linhas 🔎 [TOKEN] anteriores."
+            )
 
+        if not _diagnosticar_token(token, "token final capturado") or not token_valido(token):
+            _diagnosticar_estado_navegador(navegador)
+            raise RuntimeError(
+                "Um valor de token foi capturado, porém ele não é um JWT válido "
+                "ou já está dentro da janela de expiração. "
+                "Consulte exp/iat/ttl nas linhas 🔎 [TOKEN]."
+            )
+
+        # =====================================================
+        # 6. PERSISTÊNCIA E RELEITURA
+        # =====================================================
         salvar_token_em_arquivo(token)
-        return token
+
+        token_confirmado = carregar_token_bruto_de_arquivo()
+        if not token_confirmado:
+            raise RuntimeError(
+                f"JWT válido foi capturado, mas token.json não pôde ser relido em {_token_path()}."
+            )
+
+        if token_confirmado != token:
+            raise RuntimeError(
+                "JWT válido foi capturado e houve gravação de token.json, "
+                "mas o valor relido é diferente do token capturado."
+            )
+
+        if not token_valido(token_confirmado):
+            raise RuntimeError(
+                "token.json foi gravado e relido, porém o JWT persistido não passou "
+                "na validação final de expiração."
+            )
+
+        _debug_token(
+            "Fluxo concluído: localStorage/navegador -> JWT válido -> "
+            "token.json gravado -> token.json relido com sucesso."
+        )
+        return token_confirmado
 
     finally:
         encerrar_navegador_super_sapiens(navegador)
