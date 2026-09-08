@@ -61,7 +61,7 @@ IS_USUARIO = IS_SUPERVISAO
 # VERSIONAMENTO
 # ==========================================================
 
-BASE_VERSION = "1.4.1"
+BASE_VERSION = "1.4.2"
 
 VERSAO_ADMIN = f"{BASE_VERSION}-admin"
 VERSAO_SUPERVISAO = f"{BASE_VERSION}-supervisao"
