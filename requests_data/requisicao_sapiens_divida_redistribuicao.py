@@ -457,7 +457,7 @@ class ClienteRedistribuicaoSapiens:
             novo = obter_token_para_request(
                 token_atual=self.token,
                 log=self.log,
-                permitir_login=False,
+                fallback_login=False,
             )
         if novo:
             self.token = novo
